@@ -1,0 +1,11 @@
+{
+  "name": "relay",
+  "id": "com.example.relay",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "relay-native": {
+      "path": "ext/relay-native"
+    }
+  }
+}

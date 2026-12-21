@@ -1,0 +1,4 @@
+target/
+/relay-data/
+.nsh
+.slim

@@ -1,0 +1,234 @@
+use crate::{model::*, Kernel};
+use futures_util::{SinkExt, StreamExt};
+use poem::{
+    get, handler,
+    http::StatusCode,
+    post,
+    web::{
+        websocket::{Message, WebSocket},
+        Data, Json, Path,
+    },
+    EndpointExt, IntoResponse, Response, Route,
+};
+use rust_embed::RustEmbed;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+#[derive(RustEmbed)]
+#[folder = "static/"]
+struct Assets;
+
+fn api<T>(result: anyhow::Result<T>) -> poem::Result<Json<T>> {
+    result
+        .map(Json)
+        .map_err(|e| poem::Error::from_string(e.to_string(), StatusCode::BAD_REQUEST))
+}
+
+#[handler]
+async fn plugins(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<relay_sdk::PluginManifest>> {
+    Json(k.plugins())
+}
+#[handler]
+async fn instances(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<Instance>>> {
+    api(k.instances())
+}
+#[handler]
+async fn create_instance(
+    Data(k): Data<&Arc<Kernel>>,
+    Json(value): Json<Instance>,
+) -> poem::Result<Json<Instance>> {
+    api(k.save_instance(value, true).await)
+}
+#[handler]
+async fn update_instance(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(mut value): Json<Instance>,
+) -> poem::Result<Json<Instance>> {
+    value.id = id;
+    api(k.save_instance(value, false).await)
+}
+#[handler]
+async fn delete_instance(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+) -> poem::Result<Json<Value>> {
+    api(k.delete_instance(&id).await.map(|_| json!({"ok":true})))
+}
+#[handler]
+async fn toggle_instance(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+) -> poem::Result<Json<Instance>> {
+    api(k.toggle_instance(&id).await)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Options {
+    source: String,
+    form_state: Value,
+}
+#[handler]
+async fn options(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(value): Json<Options>,
+) -> poem::Result<Json<Vec<relay_sdk::SelectOption>>> {
+    api(k.options(&id, &value.source, value.form_state).await)
+}
+#[handler]
+async fn workflows(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<Workflow>>> {
+    api(k.workflows())
+}
+#[handler]
+async fn create_workflow(
+    Data(k): Data<&Arc<Kernel>>,
+    Json(value): Json<Workflow>,
+) -> poem::Result<Json<Workflow>> {
+    api(k.save_workflow(value, true))
+}
+#[handler]
+async fn update_workflow(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(mut value): Json<Workflow>,
+) -> poem::Result<Json<Workflow>> {
+    value.id = id;
+    api(k.save_workflow(value, false))
+}
+#[handler]
+async fn delete_workflow(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+) -> poem::Result<Json<Value>> {
+    api(k.delete_workflow(&id).map(|_| json!({"ok":true})))
+}
+#[handler]
+async fn start_run(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(payload): Json<Value>,
+) -> poem::Result<Json<Run>> {
+    api(k.start_run(&id, payload).await)
+}
+#[handler]
+async fn runs(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<Run>>> {
+    api(k.runs())
+}
+#[handler]
+async fn run(Data(k): Data<&Arc<Kernel>>, Path(id): Path<String>) -> poem::Result<Json<Run>> {
+    api(k.run(&id))
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Draft {
+    step_id: String,
+    resolved_config: Value,
+}
+#[handler]
+async fn draft(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(value): Json<Draft>,
+) -> poem::Result<Json<Run>> {
+    api(k.draft(&id, &value.step_id, value.resolved_config).await)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Resume {
+    step_id: String,
+    mode: String,
+}
+#[handler]
+async fn resume(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(value): Json<Resume>,
+) -> poem::Result<Json<Run>> {
+    api(k.resume(&id, &value.step_id, &value.mode).await)
+}
+#[handler]
+async fn archive(Data(k): Data<&Arc<Kernel>>, Path(id): Path<String>) -> poem::Result<Json<Run>> {
+    api(k.archive(&id).await)
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Quick {
+    instance_id: String,
+    params: Value,
+}
+#[handler]
+async fn quick(
+    Data(k): Data<&Arc<Kernel>>,
+    Path((id, action_id)): Path<(String, String)>,
+    Json(value): Json<Quick>,
+) -> poem::Result<Json<Run>> {
+    api(k
+        .quick_action(&id, &value.instance_id, &action_id, value.params)
+        .await)
+}
+#[handler]
+async fn ws(Data(k): Data<&Arc<Kernel>>, ws: WebSocket) -> impl IntoResponse {
+    let mut events = k.events.subscribe();
+    ws.on_upgrade(move |socket| async move {
+        let (mut sink, mut stream) = socket.split();
+        loop {
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(event) => {
+                        let Ok(data) = serde_json::to_string(&event) else { break; };
+                        if sink.send(Message::Text(data)).await.is_err() { break; }
+                    }
+                    Err(_) => break,
+                },
+                message = stream.next() => match message {
+                    Some(Ok(Message::Ping(data))) => { if sink.send(Message::Pong(data)).await.is_err() { break; } }
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                    _ => {},
+                }
+            }
+        }
+    })
+}
+fn asset(path: &str) -> poem::Result<Response> {
+    let file = Assets::get(path).ok_or_else(|| poem::Error::from_status(StatusCode::NOT_FOUND))?;
+    Ok(Response::builder()
+        .content_type(mime_guess::from_path(path).first_or_octet_stream().as_ref())
+        .body(file.data.into_owned()))
+}
+
+#[handler]
+async fn static_asset(Path(path): Path<String>) -> poem::Result<Response> {
+    if path == "api" || path.starts_with("api/") || path == "ws" || path.starts_with("ws/") {
+        return Err(poem::Error::from_status(StatusCode::NOT_FOUND));
+    }
+    asset(if path.is_empty() { "index.html" } else { &path })
+}
+
+pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
+    Route::new()
+        .at("/api/plugins", get(plugins))
+        .at("/api/instances", get(instances).post(create_instance))
+        .at(
+            "/api/instances/:id",
+            poem::put(update_instance).delete(delete_instance),
+        )
+        .at("/api/instances/:id/toggle", post(toggle_instance))
+        .at("/api/instances/:id/options", post(options))
+        .at("/api/workflows", get(workflows).post(create_workflow))
+        .at(
+            "/api/workflows/:id",
+            poem::put(update_workflow).delete(delete_workflow),
+        )
+        .at("/api/workflows/:id/run", post(start_run))
+        .at("/api/runs", get(runs))
+        .at("/api/runs/:id", get(run))
+        .at("/api/runs/:id/draft", poem::patch(draft))
+        .at("/api/runs/:id/resume", post(resume))
+        .at("/api/runs/:id/archive", post(archive))
+        .at("/api/runs/:id/quick-actions/:action_id", post(quick))
+        .at("/ws", get(ws))
+        .at("/*path", get(static_asset))
+        .data(kernel)
+}
