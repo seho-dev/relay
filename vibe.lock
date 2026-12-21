@@ -1,0 +1,16 @@
+{
+  "$schema": "https://raw.githubusercontent.com/seho-dev/vibe-infra/main/lockfile.schema.json",
+  "updatedAt": "2026-12-07T15:55:14Z",
+  "infrastructures": {
+    "base": {
+      "url": "https://github.com/seho-dev/vibe-infra",
+      "version": "v1.2.2",
+      "resolvedCommit": "b7aa1f61c76010bb5c174ca936ea3b346577b99f"
+    },
+    "seho-vibe-infra": {
+      "url": "https://github.com/seho-dev/my-vibe-infra",
+      "version": "v1.1.3",
+      "resolvedCommit": "e6695281c14886dd446dba1e05eba1a839a193ae"
+    }
+  }
+}
