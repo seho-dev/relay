@@ -406,6 +406,20 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
 mod wire_tests {
     use super::*;
     #[test]
+    fn optional_instance_timeout_preserves_the_old_start_payload() {
+        use serde_json::json;
+        let mut payload = json!({"instanceId":"test","config":{}});
+        let request: StartRequest = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(request.timeout_seconds, None);
+        assert_eq!(serde_json::to_value(request).unwrap(), payload);
+
+        payload["timeoutSeconds"] = json!(120);
+        let request: StartRequest = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(request.timeout_seconds, Some(120));
+        assert_eq!(serde_json::to_value(request).unwrap(), payload);
+    }
+
+    #[test]
     fn outbound_frames_are_bounded_before_queueing() {
         let request = Message::request(
             Some(1),

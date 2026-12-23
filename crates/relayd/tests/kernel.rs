@@ -74,6 +74,7 @@ async fn setup() -> (tempfile::TempDir, Arc<Kernel>, ()) {
                     name: name.into(),
                     config: json!({"name":name,"token":format!("secret-{id}")}),
                     enabled: true,
+                    timeout_seconds: None,
                 },
                 true,
             )
@@ -81,6 +82,24 @@ async fn setup() -> (tempfile::TempDir, Arc<Kernel>, ()) {
             .unwrap();
     }
     (directory, kernel, ())
+}
+
+/// Pauses time and advances it one second at a time so a hanging lifecycle RPC
+/// reaches its deadline without waiting it out for real, then resumes the clock
+/// for the process cleanup the invalidation needs.
+async fn advance_to_timeout<T>(task: &mut tokio::task::JoinHandle<T>) -> T {
+    tokio::time::pause();
+    for _ in 0..130 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        if task.is_finished() {
+            break;
+        }
+    }
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("the hanging call did not time out")
+        .expect("the timed out call panicked")
 }
 
 fn workflow() -> Workflow {
@@ -721,8 +740,78 @@ async fn crash_fails_pending_preserves_enabled_and_offline_manifest() {
 }
 
 #[tokio::test]
+async fn instance_timeout_bounds_the_action_and_keeps_the_record() {
+    let (_directory, kernel, _) = setup().await;
+    kernel
+        .save_instance(
+            Instance {
+                id: "short".into(),
+                plugin_id: "demo".into(),
+                name: "short".into(),
+                config: json!({"name":"short","token":"secret"}),
+                enabled: true,
+                timeout_seconds: Some(1),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    // A deadline outside 1..=300 is refused before the instance is stored.
+    assert!(kernel
+        .save_instance(
+            Instance {
+                id: "bad".into(),
+                plugin_id: "demo".into(),
+                name: "bad".into(),
+                config: json!({"name":"bad","token":"secret"}),
+                enabled: true,
+                timeout_seconds: Some(301),
+            },
+            true,
+        )
+        .await
+        .is_err());
+    assert!(kernel.instances().unwrap().iter().all(|i| i.id != "bad"));
+
+    // Instance "a" keeps the default deadline: a 5.5s action exceeds the old 5s
+    // default and only completes under the 120s default.
+    for (id, delay, status) in [
+        ("short", 1500, StepStatus::Unknown),
+        ("a", 5500, StepStatus::Completed),
+    ] {
+        let mut flow = workflow();
+        flow.id = format!("flow-{id}");
+        flow.trigger = None;
+        flow.steps.truncate(1);
+        flow.steps[0].instance_id = id.into();
+        flow.steps[0].params = json!({"text":"hello","delayMs":delay});
+        kernel.save_workflow(flow, true).unwrap();
+        let run = kernel
+            .start_run(&format!("flow-{id}"), json!({}))
+            .await
+            .unwrap();
+        assert_eq!(run.steps[0].status, status);
+        // The record survives the roundtrip.
+        let stored = kernel.run(&run.id).unwrap();
+        assert_eq!(stored.steps[0].status, status);
+        if status == StepStatus::Completed {
+            assert_eq!(stored.steps[0].output["params"]["text"], "hello");
+        }
+    }
+}
+
+#[tokio::test]
 async fn timeout_unknown_and_explicit_shutdown() {
     let (_directory, kernel, _) = setup().await;
+    // The workflow and quick-action default is long; make the hangs fail fast.
+    let mut instance = kernel
+        .instances()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == "a")
+        .unwrap();
+    instance.timeout_seconds = Some(1);
+    kernel.save_instance(instance, false).await.unwrap();
     let mut flow = workflow();
     flow.trigger = None;
     flow.steps.truncate(1);
@@ -800,7 +889,8 @@ async fn first_install_failures_are_visible_as_typed_state_without_manifest() {
                     plugin_id: "broken".into(),
                     name: "No manifest".into(),
                     config: json!({}),
-                    enabled: true
+                    enabled: true,
+                    timeout_seconds: None,
                 },
                 true
             )
@@ -908,7 +998,7 @@ async fn static_compatibility_rejects_before_spawn_and_handshake_must_match() {
         protocol_version: 1,
         host_version: ">=99".into(),
         command: "no".into(),
-        args: vec![]
+        args: vec![],
     }
     .validate()
     .is_err());
@@ -985,14 +1075,28 @@ async fn late_trigger_after_stop_keeps_plugin_and_other_instances_alive() {
 #[tokio::test]
 async fn start_timeout_fails_plugin_without_late_restart() {
     let (_directory, kernel, _) = setup().await;
-    let mut instance = kernel
-        .instances()
-        .unwrap()
-        .into_iter()
-        .find(|i| i.id == "a")
-        .unwrap();
-    instance.config["startDelayMs"] = json!(7000);
-    let saved = kernel.save_instance(instance, false).await.unwrap();
+    // A fresh enabled instance whose start hangs. The lifecycle deadline is
+    // minutes long, so the test advances the paused clock instead of waiting
+    // it out.
+    let mut saving = {
+        let kernel = kernel.clone();
+        tokio::spawn(async move {
+            kernel
+                .save_instance(
+                    Instance {
+                        id: "late-start-1".into(),
+                        plugin_id: "demo".into(),
+                        name: "Late start".into(),
+                        config: json!({"name":"Late","token":"secret","startDelayMs":2000}),
+                        enabled: true,
+                        timeout_seconds: None,
+                    },
+                    true,
+                )
+                .await
+        })
+    };
+    let saved = advance_to_timeout(&mut saving).await.unwrap();
     assert!(saved.enabled);
     let state = &kernel.plugin_states()[0];
     assert_eq!(state.status, PluginStatus::Failed);
@@ -1002,7 +1106,7 @@ async fn start_timeout_fails_plugin_without_late_restart() {
         .instance_states()
         .unwrap()
         .into_iter()
-        .find(|s| s.instance_id == "a")
+        .find(|s| s.instance_id == "late-start-1")
         .unwrap();
     assert_eq!(failed.status, InstanceStatus::Failed);
     assert!(failed.last_error.unwrap().contains("timed out"));
@@ -1012,7 +1116,7 @@ async fn start_timeout_fails_plugin_without_late_restart() {
             .instances()
             .unwrap()
             .iter()
-            .find(|i| i.id == "a")
+            .find(|i| i.id == "late-start-1")
             .unwrap()
             .enabled
     );
@@ -1038,12 +1142,17 @@ async fn stop_timeout_fails_plugin_and_keeps_disabled_intent() {
                 name: "Slow stop".into(),
                 config: json!({"name":"Slow","token":"secret-slow"}),
                 enabled: true,
+                timeout_seconds: None,
             },
             true,
         )
         .await
         .unwrap();
-    let toggled = kernel.toggle_instance("slow-stop-1").await.unwrap();
+    let mut toggling = {
+        let kernel = kernel.clone();
+        tokio::spawn(async move { kernel.toggle_instance("slow-stop-1").await })
+    };
+    let toggled = advance_to_timeout(&mut toggling).await.unwrap();
     assert!(!toggled.enabled);
     let state = &kernel.plugin_states()[0];
     assert_eq!(state.status, PluginStatus::Failed);
@@ -1115,6 +1224,7 @@ async fn duplicate_plugin_id_keeps_first_directory_and_never_starts_the_second()
                 name: "X".into(),
                 config: json!({"name":"X","token":"secret-x"}),
                 enabled: true,
+                timeout_seconds: None,
             },
             true,
         )
@@ -1271,6 +1381,7 @@ async fn listener_health_is_per_instance_runtime_state() {
                 name: "Gamma".into(),
                 config: json!({"name":"Gamma","token":"secret-c"}),
                 enabled: true,
+                timeout_seconds: None,
             },
             true,
         )
@@ -1460,6 +1571,7 @@ async fn definitive_stop_error_kills_the_plugin_and_keeps_the_disabled_intent() 
                 name: "Reject stop".into(),
                 config: json!({"name":"Reject","token":"synthetic-stop-token"}),
                 enabled: true,
+                timeout_seconds: None,
             },
             true,
         )
@@ -1552,6 +1664,7 @@ async fn invalid_config_reports_a_fixed_error_without_the_secret() {
                 name: "Secretive".into(),
                 config: json!({"name":"Secretive","token":secret}),
                 enabled: true,
+                timeout_seconds: None,
             },
             true,
         )
@@ -1691,6 +1804,7 @@ async fn plugin_installation_preserves_layout_and_removes_on_restart() {
         name: "Package instance".into(),
         config: json!({"name":"Package instance","token":"fixture"}),
         enabled: false,
+        timeout_seconds: None,
     };
     kernel.save_instance(instance.clone(), true).await.unwrap();
     let remove = || client.delete(INSTALL_DEMO);

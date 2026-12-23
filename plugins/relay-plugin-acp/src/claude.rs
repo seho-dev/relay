@@ -114,3 +114,29 @@ fn unknown(reason: &str) -> anyhow::Error {
     ))
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requires_one_labelled_safe_receipt() {
+        assert_eq!(
+            receipt_id("Starting background service…\nbackgrounded · 7c5dcf5d · task\n  claude attach 7c5dcf5d".lines()),
+            Some("7c5dcf5d")
+        );
+        assert_eq!(
+            receipt_id("backgrounded · 7c5dcf5d".lines()),
+            Some("7c5dcf5d")
+        );
+        assert_eq!(
+            receipt_id("hint: backgrounded · 7c5dcf5d\nclaude attach 7c5dcf5d".lines()),
+            None
+        );
+        assert_eq!(receipt_id("backgrounded · ../badid".lines()), None);
+        assert_eq!(
+            receipt_id("backgrounded · 7c5dcf5d\nbackgrounded · 00000000".lines()),
+            None
+        );
+    }
+}

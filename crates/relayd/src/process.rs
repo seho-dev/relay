@@ -97,6 +97,18 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CallError>>>
 mod call_tests {
     use super::*;
     #[test]
+    fn rpc_timeout_defaults_and_overrides() {
+        for method in ["options", "execute", "handshake", "start", "stop"] {
+            assert_eq!(rpc_timeout(method, None), Duration::from_secs(120));
+        }
+        for method in ["options", "execute"] {
+            assert_eq!(rpc_timeout(method, Some(1)), Duration::from_secs(1));
+        }
+        for method in ["handshake", "start", "stop"] {
+            assert_eq!(rpc_timeout(method, Some(1)), Duration::from_secs(120));
+        }
+    }
+    #[test]
     fn only_remote_errors_are_definitive() {
         assert!(CallError::Remote(relay_sdk::RpcError {
             code: -32002,
@@ -136,6 +148,7 @@ mod call_tests {
                 "execute",
                 json!("x".repeat(relay_sdk::MAX_FRAME_BYTES)),
                 true,
+                None,
             )
             .await
             .unwrap_err();

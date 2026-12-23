@@ -406,3 +406,37 @@ fn agent_error(stage: &str, error: agent_client_protocol::Error) -> anyhow::Erro
 fn unknown(message: &str) -> anyhow::Error {
     UncertainExecution(message.to_owned()).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::SessionConfigSelectGroup;
+
+    #[test]
+    fn prefers_categorized_grouped_select_to_model_id() {
+        let catalog = catalog(&[
+            SessionConfigOption::select(
+                "model",
+                "Other",
+                "other",
+                Vec::<SessionConfigSelectOption>::new(),
+            ),
+            SessionConfigOption::select(
+                "engine",
+                "Model",
+                "grouped",
+                vec![SessionConfigSelectGroup::new(
+                    "group",
+                    "Group",
+                    vec![SessionConfigSelectOption::new("grouped", "Grouped")],
+                )],
+            )
+            .category(SessionConfigOptionCategory::Model),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(catalog.config_id.0.as_ref(), "engine");
+        assert_eq!(catalog.current, "grouped");
+        assert_eq!(catalog.models[0].id, "grouped");
+    }
+}
