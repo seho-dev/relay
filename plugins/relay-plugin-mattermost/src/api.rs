@@ -276,3 +276,7 @@ pub(super) fn id_field<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     );
     Ok(id)
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

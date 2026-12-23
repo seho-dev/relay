@@ -101,3 +101,6 @@ impl PluginHandler for GitLabPlugin {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

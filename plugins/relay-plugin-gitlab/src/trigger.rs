@@ -170,3 +170,67 @@ pub(super) async fn poll(
         tokio::time::sleep(delay).await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn todo(id: u64, action: &str, author: u64) -> Value {
+        json!({"id":id,"action_name":action,"author":{"id":author},"target_type":"Issue","project":{"id":7},"target":{"id":900,"iid":3}})
+    }
+
+    #[test]
+    fn baseline_filter_and_bounded_dedup() {
+        let mut seen = Seen::default();
+        assert!(seen
+            .update(vec![todo(100, "mentioned", 2)], 1)
+            .unwrap()
+            .is_empty());
+        let events = seen
+            .update(
+                vec![
+                    todo(100, "mentioned", 2),
+                    todo(102, "directly_addressed", 2),
+                    todo(103, "assigned", 2),
+                    todo(104, "mentioned", 1),
+                    todo(105, "marked", 2),
+                ],
+                1,
+            )
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].0, "gitlab.mentioned");
+        assert_eq!(events[0].1["issueIid"], 3);
+        assert_eq!(events[1].0, "gitlab.assigned");
+        assert!(seen
+            .update(vec![todo(103, "assigned", 2)], 1)
+            .unwrap()
+            .is_empty());
+        assert!(seen
+            .update(vec![todo(102, "directly_addressed", 2)], 1)
+            .unwrap()
+            .is_empty());
+        assert!(seen.ids.len() <= MAX_SEEN);
+    }
+
+    #[test]
+    fn overlap_discovers_migrated_smaller_id_without_repeating_seen_todo() {
+        let mut seen = Seen::default();
+        seen.update(vec![todo(100, "mentioned", 2)], 1).unwrap();
+        assert_eq!(
+            seen.update(vec![todo(103, "mentioned", 2)], 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        let events = seen
+            .update(vec![todo(103, "mentioned", 2), todo(102, "assigned", 2)], 1)
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1["todoId"], 102);
+        assert!(seen
+            .update(vec![todo(102, "assigned", 2)], 1)
+            .unwrap()
+            .is_empty());
+    }
+}

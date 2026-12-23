@@ -81,6 +81,81 @@ impl CallError {
 }
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, CallError>>>>>;
 
+#[cfg(test)]
+mod call_tests {
+    use super::*;
+    #[test]
+    fn only_remote_errors_are_definitive() {
+        assert!(CallError::Remote(relay_sdk::RpcError {
+            code: -32002,
+            message: "outcome unavailable".into()
+        })
+        .into_error(true)
+        .is::<UnknownExecution>());
+        assert!(
+            CallError::Transport("RPC attacker-controlled diagnostic".into())
+                .into_error(true)
+                .is::<UnknownExecution>()
+        );
+        assert!(!CallError::Remote(relay_sdk::RpcError {
+            code: -32000,
+            message: "failed".into()
+        })
+        .into_error(true)
+        .is::<UnknownExecution>());
+    }
+    #[tokio::test]
+    async fn oversized_local_request_does_not_reach_queue() {
+        let manifest = PluginManifest {
+            id: "test".into(),
+            protocol_version: PROTOCOL_VERSION,
+            host_version: "*".into(),
+            name: "test".into(),
+            config_schema: json!({}),
+            triggers: vec![],
+            actions: vec![],
+            quick_actions: vec![],
+        };
+        let mut client = PluginClient::offline(manifest, "offline".into());
+        let (tx, mut rx) = mpsc::channel(1);
+        client.tx = tx;
+        let error = client
+            .call(
+                "execute",
+                json!("x".repeat(relay_sdk::MAX_FRAME_BYTES)),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert!(!error.is::<UnknownExecution>());
+        assert!(rx.try_recv().is_err());
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn child_environment_is_allowlisted() {
+        let mut command = tokio::process::Command::new("unused");
+        command.env("RELAY_HOST_TOKEN", "must-not-leak");
+        runtime_environment(&mut command);
+        let env: Vec<_> = command.as_std().get_envs().collect();
+        assert!(!env.iter().any(|(key, _)| *key == "RELAY_HOST_TOKEN"));
+        assert!(env.iter().all(|(key, _)| [
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+            "TZ",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR"
+        ]
+        .iter()
+        .any(|allowed| *key == *allowed)));
+    }
+}
+
 fn runtime_environment(command: &mut tokio::process::Command) {
     command.env_clear();
     for key in [

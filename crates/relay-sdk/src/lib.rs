@@ -387,6 +387,118 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
     Ok(())
 }
 
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+    #[test]
+    fn outbound_frames_are_bounded_before_queueing() {
+        let request = Message::request(
+            Some(1),
+            "execute",
+            serde_json::json!({"payload": "x".repeat(MAX_FRAME_BYTES)}),
+        );
+        assert!(encode_message(&request).is_err());
+        let oversized = Message {
+            jsonrpc: "2.0".into(),
+            id: Some(1),
+            method: None,
+            params: None,
+            result: request.params,
+            error: None,
+        };
+        let frame = response_frame(oversized, true).unwrap();
+        assert!(frame.len() <= MAX_FRAME_BYTES);
+        let response: Message = serde_json::from_slice(&frame).unwrap();
+        assert!(response.result.is_none());
+        assert_eq!(response.error.unwrap().code, -32002);
+        let error: anyhow::Error = UncertainExecution("outcome unavailable".into()).into();
+        assert!(error.context("execute").is::<UncertainExecution>());
+    }
+
+    #[tokio::test]
+    async fn listener_health_is_typed_and_generation_scoped() {
+        let (triggers, mut trigger_rx) = mpsc::channel(4);
+        let standalone = TriggerEmitter::new(triggers.clone());
+        standalone
+            .report_health("one", ListenerHealth::Healthy)
+            .await
+            .unwrap();
+        standalone
+            .emit(TriggerEvent {
+                instance_id: "one".into(),
+                trigger_id: "tick".into(),
+                payload: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert_eq!(trigger_rx.recv().await.unwrap().trigger_id, "tick");
+
+        let (tx, mut rx) = mpsc::channel(4);
+        let active = std::sync::Arc::new(tokio::sync::Mutex::new(true));
+        let emitter = TriggerEmitter {
+            triggers,
+            health: Some(HealthReporter {
+                instance_id: "one".into(),
+                active: active.clone(),
+                tx,
+            }),
+        };
+        assert!(emitter
+            .report_health("other", ListenerHealth::Failed)
+            .await
+            .is_err());
+        emitter
+            .report_health("one", ListenerHealth::Degraded)
+            .await
+            .unwrap();
+        let report: Message = serde_json::from_slice(&rx.recv().await.unwrap()).unwrap();
+        assert_eq!(report.method.as_deref(), Some("listener_health"));
+        assert_eq!(
+            report.params.unwrap(),
+            serde_json::json!({"instanceId":"one", "listenerHealth":"degraded"})
+        );
+        *active.lock().await = false;
+        emitter
+            .report_health("one", ListenerHealth::Failed)
+            .await
+            .unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(
+            serde_json::from_value::<ListenerHealthNotification>(serde_json::json!({
+                "instanceId":"one", "listenerHealth":"failed", "message":"secret"
+            }))
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn bounded_frames_and_envelope() {
+        assert!(read_message(&mut tokio::io::BufReader::new(
+            &vec![b'x'; MAX_FRAME_BYTES + 1][..]
+        ))
+        .await
+        .is_err());
+        assert!(read_message(&mut &b"{\"jsonrpc\":\"1.0\"}\n"[..])
+            .await
+            .is_err());
+        let mut bytes = Vec::new();
+        write_message(
+            &mut bytes,
+            &Message::request(Some(1), "handshake", serde_json::json!({})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_message(&mut bytes.as_slice())
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            Some(1)
+        );
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {

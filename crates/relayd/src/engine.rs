@@ -20,6 +20,19 @@ fn log_fits(logs: &[String], log: &str) -> bool {
         && logs.iter().map(String::len).sum::<usize>() + log.len() <= MAX_RUN_LOG_BYTES
 }
 
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    #[test]
+    fn accumulated_logs_have_count_and_byte_limits() {
+        assert!(log_fits(&[], "hello"));
+        assert!(!log_fits(&vec![String::new(); MAX_RUN_LOGS], ""));
+        assert!(!log_fits(&["x".repeat(MAX_RUN_LOG_BYTES)], "x"));
+        assert!(!log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES + 1)));
+        assert!(log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES)));
+    }
+}
+
 impl Kernel {
     pub fn runs(&self) -> Result<Vec<Run>> {
         self.store.list("runs")

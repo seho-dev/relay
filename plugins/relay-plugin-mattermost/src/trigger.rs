@@ -240,3 +240,28 @@ fn post_payload(post: &Value, mut payload: Value) -> Result<Value> {
     payload["rootId"] = json!(root);
     Ok(payload)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn listener_health_transitions_and_recovery() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let emitter = TriggerEmitter::new(tx);
+        let mut health = None;
+        for next in [
+            ListenerHealth::Starting,
+            ListenerHealth::Healthy,
+            ListenerHealth::Degraded,
+            ListenerHealth::Degraded,
+            ListenerHealth::Healthy,
+            ListenerHealth::Failed,
+        ] {
+            report_health(&emitter, "one", &mut health, next)
+                .await
+                .unwrap();
+            assert_eq!(health, Some(next));
+        }
+    }
+}
