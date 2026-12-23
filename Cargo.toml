@@ -2,6 +2,7 @@
 members = [
     "crates/relay-sdk",
     "crates/relayd",
+    "plugins/relay-plugin-acp",
     "plugins/relay-plugin-demo",
     "plugins/relay-plugin-gitlab",
     "plugins/relay-plugin-mattermost",
