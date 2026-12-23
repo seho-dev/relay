@@ -1,21 +1,30 @@
 # Relay
 
-Relay is an early-stage, plugin-driven automation workbench. It supports event-triggered linear workflows, manual approvals, and live run logs. It does not yet ship a user interface or third-party plugins.
-
-- `crates/relayd`: Rust microkernel for workflow execution, SQLite storage, and the HTTP and WebSocket APIs.
-- `crates/relay-sdk`: the contract between the host and its plugins.
-- `plugins/relay-plugin-demo`: a sample plugin that exercises triggers, actions, and quick actions.
+Relay is a lightweight, plugin-first workbench for human-in-the-loop workflows. A small host kernel coordinates work; standalone plugins connect to external services.
 
 ## Run locally
 
 ```bash
+cargo build --workspace
 cargo run -p relayd
 ```
 
-By default, Relay listens on `127.0.0.1:3000`. Use `GET /api/plugins` to list registered plugins. Keep the local database and encryption key in `relay-data/` out of version control.
+The host listens at `http://127.0.0.1:3000` by default. Relay is in early development and does not yet ship a production UI or plugin installer.
 
-## Tests
+## How Relay compares
 
-```bash
-cargo check --workspace && cargo test --workspace
-```
+| Dimension | Relay | Zapier | Make | n8n |
+| :--- | :--- | :--- | :--- | :--- |
+| Positioning | Lightweight, plugin-first, human-in-the-loop workbench | Hosted app automation | Hosted visual integration and data orchestration | Flexible node-based workflow platform |
+| Deployment | Local host today; NSH desktop client and self-hosted web UI planned | Hosted cloud service | Hosted cloud service with an optional [on-premises connector](https://help.make.com/on-premise-agent) | Cloud or self-hosted |
+| Workflow interaction | Ordered steps with automatic or manual execution per step; stacked cards planned | Step-based editor | Visual scenario canvas | Node-based canvas |
+| Human review | Pause at manual steps, edit inputs for that run, and invoke quick actions from the run | [Approval and data collection](https://help.zapier.com/hc/en-us/articles/38733184458765-Use-Human-in-the-Loop-to-pause-Classic-Zaps-pending-human-review), including reviewer edits | [Approval paths](https://www.make.com/blog/human-in-the-loop) built with modules, webhooks, or integrations | Wait and form nodes, plus [approval for AI tool calls](https://docs.n8n.io/advanced-ai/human-in-the-loop-tools/) |
+| Extensions | Independent plugins with multiple instances for separate accounts or environments | App integrations | Apps and modules | Built-in and community nodes |
+| Cost | MIT licensed, no per-run charges | Task-based billing ([pricing](https://zapier.com/pricing)) | Usage credits, typically per operation ([credits](https://help.make.com/credits)) | Free self-hosted [Community Edition](https://docs.n8n.io/deploy/host-n8n/community-edition-features); paid plans meter [executions](https://docs.n8n.io/build/understand-workflows/understand-executions) |
+
+Third-party services may charge separately.
+
+## Where to look
+
+- [`crates/relayd`](crates/relayd/README.md): the host kernel — running it and calling its API.
+- [`crates/relay-sdk`](crates/relay-sdk/README.md): the plugin contract — writing a plugin.

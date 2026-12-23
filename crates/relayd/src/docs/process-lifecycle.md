@@ -1,0 +1,65 @@
+# Plugin Process Lifecycle
+
+Scope: how `relayd` discovers, validates, launches, supervises, and disposes of plugin child processes. The wire contract itself lives in [wire-protocol.md](../../../relay-sdk/docs/wire-protocol.md).
+
+## Discovery
+
+- Discovery runs once inside `Kernel::open`, before the HTTP server starts.
+- Each immediate subdirectory of `RELAY_PLUGIN_DIR` may hold a `plugin.json` descriptor with `id`, `protocolVersion`, `hostVersion`, `command`, and optional `args`.
+- Directories are scanned in sorted order. A duplicate `id` keeps the first directory and prints a diagnostic; the second is never started.
+- A descriptor that fails validation or a process that fails to launch becomes a typed failure state. The kernel still starts.
+- Successful manifests are cached in `<RELAY_DATA_DIR>/manifests/<id>.json`. The cache is read before discovery, so a plugin whose executable is missing still exposes a manifest that lets existing instances be validated and redacted offline. A cached manifest does not authorize execution.
+- A plugin without a successful or cached manifest is not listed by `/api/plugins` and cannot configure instances. Its failure stays visible in `/api/plugin-states`.
+
+## Validation order
+
+1. `PluginDescriptor::validate` checks the id charset and length, `protocolVersion == 1`, the `hostVersion` semver range against the running `relayd` version, and a non-empty command. This runs before any process is spawned.
+2. A relative command resolves against the descriptor directory; the child working directory is that same directory.
+3. The child environment is cleared and repopulated from the allowlist defined in the [descriptor contract](../../../relay-sdk/docs/wire-protocol.md#descriptor-format). Host API tokens are not forwarded.
+4. The handshake result must match the descriptor `id`, `protocolVersion`, and `hostVersion` string exactly. A mismatch shuts the client down and fails the launch.
+
+## Launch and supervision
+
+- The child is spawned with piped stdin and stdout, inherited stderr, `kill_on_drop`, and its own process group on macOS and Linux. Other platforms are refused.
+- stdout carries protocol frames only; plugin diagnostics arrive on stderr.
+- One reader task dispatches frames: the `trigger`, `listener_health`, and `log` notifications, or the response for a pending request id.
+- One writer task serializes frames to stdin. Requests carry a `u64` id, so responses may arrive out of order.
+- Every call waits at most 5 seconds.
+
+## Failure and invalidation
+
+| Situation | Result |
+| :--- | :--- |
+| `start` or `stop` times out | The plugin is invalidated, the process group is killed, the child is reaped |
+| `stop` returns a definitive error | The plugin is invalidated and killed |
+| EOF, child exit, write error, malformed frame | The process group is killed and every pending call fails as a transport error |
+| `execute` times out or the transport fails | The call is recorded as `unknown`; the action is never replayed |
+
+Invalidation is one-way. The host never restarts a plugin process, so the instances of that plugin stay unavailable until the host itself restarts.
+
+## Runtime state versus enabled intent
+
+- `plugin_instances.enabled` is persisted intent. Plugin status and instance status are in-memory runtime state.
+- A failed start, a crash, or a stop error never rewrites `enabled`. The intent survives in SQLite and stays visible in the configuration endpoints.
+- Nothing retries a failed instance automatically. `Kernel::open` starts the instances whose intent is enabled, and the user can re-save or toggle an instance to retry.
+- `InstanceStatus` is derived for the API: a disabled instance reports `stopped` unless it already failed, an instance whose plugin is not ready reports `stopped` or `failed`, and an instance whose plugin is missing reports `failed`.
+- Listener health is runtime state as well. It is cleared on stop, replacement, or plugin exit and never reaches the database.
+
+The status values and the endpoint records are listed in [execution-state.md](execution-state.md#runtime-state-endpoints).
+
+## Shutdown
+
+`Kernel::shutdown` runs in a fixed order:
+
+1. `operations.close()` stops new admissions.
+2. Every plugin client is asked to shut down.
+3. Each client waits until its child is gone.
+4. `operations.drain()` waits for the operations already admitted to finish.
+
+An ungraceful host kill cannot run this path. Use an external supervisor when orphan prevention matters.
+
+## Security scope
+
+- The HTTP and WebSocket API has no authentication. `RELAY_LISTEN` must resolve to a loopback address; remote binding is refused at startup.
+- Plugins run as the host user with no OS sandbox, so a descriptor must point at a trusted executable.
+- Process groups contain descendants that stay in the group; deliberately detached descendants are not contained.

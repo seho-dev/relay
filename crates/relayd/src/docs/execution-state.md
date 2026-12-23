@@ -1,0 +1,93 @@
+# Execution State
+
+Scope: what the kernel persists about runs, how status is decided, and how interrupted work is treated.
+
+## Storage
+
+Three SQLite tables, each holding one JSON document per row:
+
+| Table | Key | Content |
+| :--- | :--- | :--- |
+| `plugin_instances` | instance id | plugin id, name, configuration, `enabled` intent |
+| `workflows` | workflow id | trigger, linear steps, per-step `executionMode` |
+| `runs` | run id | workflow snapshot, trigger payload, step and quick-action records, artifacts, logs, manual draft |
+
+A run document is rewritten as a whole on every transition. There is no per-step table, and no plugin process state is persisted.
+
+## Status values
+
+| Scope | Values |
+| :--- | :--- |
+| Run | `running`, `waiting_approval`, `completed`, `failed`, `unknown`, `archived` |
+| Step | `running`, `completed`, `skipped`, `failed`, `unknown` |
+| Quick action | `running`, `completed`, `failed`, `unknown` |
+
+`unknown` means the outcome is not known. `failed` means the outcome is definitively negative.
+
+## Runtime state endpoints
+
+`GET /api/plugin-states` returns one record per discovered plugin: `{pluginId, status, lastError}`. The status is `ready`, `stopped`, or `failed`. An explicit shutdown reports `stopped` without an error, not `failed`.
+
+`GET /api/instance-states` returns one record per configured instance: `{instanceId, status, lastError}` plus an optional `listenerHealth` of `starting`, `healthy`, `degraded`, or `failed`. The instance status is `running`, `stopped`, or `failed`.
+
+`lastError` is an in-memory diagnostic string or `null`, never persisted configuration.
+
+Both records are runtime state and stay separate from the persisted `enabled` intent. Listener health is in-memory too: it does not decide whether an Action is available, and it is cleared on stop, replacement, or plugin exit. A disabled instance whose stop failed can report `failed` while it keeps `enabled: false`. A plugin reports listener health to the host over stdio, not over HTTP.
+
+Lifecycle and listener-health WebSocket events carry no `runId`. Only run events do. Discovery finishes before the API starts, so no unobservable `starting` plugin status exists.
+
+## Unknown versus failed
+
+- A definitive negative result becomes `failed`: a handler error, a rejected parameter schema, a missing action, a disabled instance.
+- A transport failure, a timeout, or a plugin that reports an uncertain outcome becomes `unknown`.
+- The plugin signals an uncertain outcome with the `-32002` error code. The host maps it to `UnknownExecution` and never retries the action.
+- An action already queued to the child is never replayed, not even after a host restart.
+
+## Recovery on reopen
+
+`Kernel::open` rewrites every record that was still `running` when the previous host stopped:
+
+- A `running` step becomes `unknown` with a "host interrupted after dispatch" error.
+- A `running` quick action becomes `unknown`.
+- A `running` run becomes `unknown`.
+
+Nothing is re-dispatched, so reopening never resumes an in-flight action.
+
+## Steps, conditions, and manual gates
+
+- Steps run in order and `cursor` is the index of the next step.
+- A step with a `when` expression is skipped when the expression evaluates false, and the step is recorded as `skipped`.
+- Parameters are resolved with strict minijinja when the step is reached. A value that is exactly one `{{ ... }}` expression must evaluate to a defined value; undefined names are an error.
+- A manual step pauses the run in `waiting_approval`. The evaluated configuration is persisted before the pause, so the approver sees what would run.
+- `draft` replaces the resolved configuration of the current manual step and changes nothing else.
+- `resume` accepts `step` or `all`. `all` sets `approve_all` for the rest of the run.
+- The workflow definition is never modified by a run. A draft affects that run only.
+
+## Quick actions
+
+- A quick action is appended to the run's `quick_actions` list with its own execution id and status.
+- Its parameters are validated against the action schema from the manifest, and the action's `requires` list must be satisfied by artifacts already collected in the run.
+- Artifacts returned by a quick action are appended to the run artifact bag.
+
+## Logs
+
+- Plugin log lines arrive as notifications keyed by execution id and are appended to the run document.
+- A run keeps at most 1024 log entries and 256 KiB of log text. An entry that would exceed either limit is dropped before persistence and before the WebSocket event is published.
+- A log persistence failure is printed to stderr and does not cancel the action that was already dispatched.
+
+## Artifacts
+
+- An action returns an `output` document and optional artifacts. Artifacts accumulate in the run, are passed to later actions, and satisfy quick-action requirements.
+
+## Configuration storage and secrets
+
+- An instance configuration is stored as one JSON document in `plugin_instances`.
+- Only fields whose schema marks them `x-widget: secret` are encrypted, with AES-256-GCM and a random nonce per value. The key lives in `<RELAY_DATA_DIR>/secret.key`, created with mode `0600`.
+- Every other configuration field is stored as plain JSON.
+- Reads that serve the API redact secret fields to null. The host decrypts only where it needs the plain configuration, for example when starting an instance, resolving options, checking a trigger, validating a workflow, or executing an action.
+- Saving a configuration keeps the previous secret value when the new value is null.
+
+## Operation admission
+
+- Instance save, delete, and toggle, and run start, resume, and quick action run inside `operations::Operations::run`. Admission happens before the work starts, so a caller that disconnects does not cancel an admitted operation.
+- `close()` stops new admissions with a "kernel is shutting down" error. `drain()` waits for the admitted operations to finish.
