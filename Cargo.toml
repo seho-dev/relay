@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/relay-sdk", "crates/relayd", "plugins/relay-plugin-demo"]
+members = [
+    "crates/relay-sdk",
+    "crates/relayd",
+    "plugins/relay-plugin-demo",
+    "plugins/relay-plugin-gitlab",
+]
 resolver = "2"
 
 [workspace.package]
@@ -12,3 +17,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 relay-sdk = { path = "crates/relay-sdk" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
