@@ -38,20 +38,87 @@ The `handshake` result is the plugin manifest:
 | `actions` | `{id, name, schema}` list; the schema validates the Action parameters. |
 | `quickActions` | `{id, name, schema, requires}` list; `requires` names the artifact types the Action needs. |
 
+## Form schemas
+
+`GET /api/plugins` returns the manifest schemas. Use the same JSON Schema subset below for all three kinds of plugin form. It defines what a generic renderer needs to support, not the full JSON Schema vocabulary. Relay does not ship a GUI today.
+
+| Schema | Values | Validated |
+| :--- | :--- | :--- |
+| `configSchema` | An instance `config` document. | On save. |
+| `actions[].schema` | The `params` of a workflow step. | When the step runs, after template resolution. |
+| `quickActions[].schema` | The `params` of a quick-action request. | On execution; the host checks artifact requirements separately. |
+
+Host-owned fields such as the instance `name`, `enabled`, and `timeoutSeconds` or the step `instanceId`, `actionId`, and `executionMode` are outside the plugin schema. Render them as common controls. Trigger definitions have no form schema; select the instance and trigger ID.
+
+Allow templates in workflow step parameters even when their string representation does not match the field type. The schema describes the resolved value: an expression can produce an integer or object, for example.
+
+### Structure and controls
+
+- The root is `type: "object"` with `properties`; `required` lists the keys that must be present.
+- Prefer `additionalProperties: false` for fixed fields. If omitted, extra keys are allowed, as in Demo's configuration; they do not generate controls.
+- `title` is the field label. Without it, the renderer falls back to the property key.
+- `default` can prefill a new form. The host does not inject it, and it does not satisfy `required` unless the value is submitted.
+- A `boolean` is a checkbox, an `integer` a number input, and a `string` a text input, or a select when it has `enum`.
+- The supported `x-widget` overrides are `text` for a text input, `secret` for a masked input, and `select` for a static `enum` or a dynamic `x-options-source`.
+- An `object` without `properties`, as in Demo's `demo.consume` parameter `item`, accepts a JSON object rather than fixed child fields.
+
+Honor `minLength`, `maxLength`, `minimum`, `maximum`, and `pattern` for literal values. Treat `format` as a hint, not a guarantee of server-side validation; Mattermost checks its own URL rules.
+
+### Dynamic options
+
+An `x-widget: select` field with `x-options-source` takes its choices from the plugin's `options` method. Call `POST /api/instances/<id>/options` with the source string and form state, for example `{"source":"choices","formState":{"prefix":"X-"}}`.
+
+- `x-depends-on` is an array of sibling field names, such as `["prefix"]` on Demo's `choice`. Send only the current non-secret dependency values in `formState`, or `{}` if there are no dependencies. Re-query when the selected instance or a dependency changes.
+- Query an existing, enabled instance in the `running` state. Do not make a dynamic selection a prerequisite for creating the instance that serves it.
+- Each result is a `SelectOption`: `{"label": "…", "value": …}` with a string `label` and any JSON `value`. The field stores the raw `value`, so it has to match the schema type of the field.
+
+### Conditional fields
+
+Mattermost uses the only supported `oneOf` pattern: each branch pins a discriminator property to a `const` and states its required and forbidden fields with `required` and `not`/`anyOf` of `required`.
+
+```json
+{"oneOf":[
+  {"properties":{"authMode":{"const":"pat"}},"required":["token"],
+   "not":{"anyOf":[{"required":["loginId"]},{"required":["password"]}]}},
+  {"properties":{"authMode":{"const":"password"}},"required":["loginId","password"],
+   "not":{"required":["token"]}}
+]}
+```
+
+Declare fields in the parent `properties`. For the matching branch, keep common fields, apply its `required` entries in addition to the parent's, and hide and omit forbidden fields from the submission. Hiding alone is not enough: the host validates the submitted values against the whole schema.
+
+### Secrets
+
+Declare `x-widget: secret` on the instance field itself, not only inside a conditional rule. The host encrypts marked instance fields at rest and returns them as `null` in the API. On edit, send `null` for an unchanged secret; send a new value to replace it. See [execution-state.md](../../relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
+
+Do not put credentials in action or quick-action parameters: they are persisted in the run document without this secret handling.
+
+### Examples
+
+The maintained manifests cover the subset:
+
+- [ACP](../../../plugins/relay-plugin-acp/src/lib.rs): an instance tool enum and dynamic model selectors with separate sources for text prompts and project tasks.
+- [Demo](../../../plugins/relay-plugin-demo/src/lib.rs): an open configuration object, the `text`, `secret`, and `select` widgets, `x-depends-on`, and a quick action.
+- [GitLab](../../../plugins/relay-plugin-gitlab/src/manifest.rs): `default` annotations, number ranges, and a secret field.
+- [Mattermost](../../../plugins/relay-plugin-mattermost/src/manifest.rs): `enum`, `format`, `pattern`, and the `oneOf` conditional.
+
+When adding a form keyword or changing its meaning, update this section and the focused verification in the same change. Extend the shared rules rather than branching on plugin IDs in the renderer.
+
 ## Host methods
 
 | Method | Parameters | Result |
 | :--- | :--- | :--- |
 | `handshake` | `{protocolVersion, hostVersion}` | `PluginManifest` |
-| `start` | `{instanceId, config}` | `{}` |
+| `start` | `{instanceId, config, timeoutSeconds?}` | `{}` |
 | `stop` | `{instanceId}` | `{}` |
 | `options` | `{instanceId, source, formState}` | `SelectOption[]` |
 | `execute` | `{executionId, instanceId, instanceConfig, actionId, params, artifacts}` | `{output, artifacts}` |
 
 - `handshake` is required before any other method. The compatibility fields of the returned manifest must match the descriptor exactly.
 - `execute` carries the `executionId` that the host persists on the step or quick-action record. Use it to route log lines.
-- `options` backs the `x-options-source` selectors of the configuration form.
+- `options` backs dynamic selectors as specified in [Form schemas](#form-schemas).
 - `start` and `stop` are per instance; one child process serves every instance of one plugin.
+- `timeoutSeconds` is the explicit deadline of that instance, an integer from 1 to 300, that bounds its `options` and `execute` calls. The host sends it in `start` only when the instance sets one, and omits it otherwise. The manifest carries no timeout field; calls without an explicit deadline use the 120 second default. A plugin built against an older SDK rejects a `start` payload that carries the field, so rebuild it before configuring a timeout.
 
 ## Plugin notifications
 
@@ -96,13 +163,14 @@ Each plugin lives in its own immediate subdirectory of `RELAY_PLUGIN_DIR` and co
 | `args` | Optional. Extra arguments passed to the command. |
 
 - The child working directory is the descriptor directory.
+- The descriptor carries no deadline. The deadline of a call is a property of the instance, see [execution-state.md](../../relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
 - The child environment is cleared and repopulated from an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Host API tokens and arbitrary variables are not forwarded; plugin credentials belong in the instance configuration.
 - The handshake manifest must match the descriptor `id`, `protocolVersion`, and `hostVersion` string exactly.
 - Plugins run with the host user's privileges and are not sandboxed. Only point a descriptor at a trusted executable.
 
 ## Bounds
 
-- A host call times out after 5 seconds. An `execute` timeout does not cancel work already running in the child.
+- Host calls default to a 120 second timeout. The `options` and `execute` calls of an instance use its `timeoutSeconds`, an integer from 1 to 300, when it is set. `handshake`, `start`, and `stop` always keep the 120 second default. A host `execute` timeout does not cancel work already running in the child.
 - The host bounds the outgoing, pending, and trigger queues at 128 and the execution log queues at 64. The SDK bounds its writer and trigger queues and its concurrent handlers at 128.
 - A queue overflow fails the affected call or terminates the offending process instead of allocating without bound.
 - A start or stop timeout, an unconfirmed stop, EOF, child exit, write failure, or protocol failure fails every pending call. Actions are never replayed.

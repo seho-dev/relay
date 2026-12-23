@@ -63,18 +63,21 @@ Use `DELETE /api/plugin-installations/<pluginId>` to schedule removal of an uplo
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /api/plugins` | Manifests of the plugins that started, plus the cached manifest of a plugin that is offline. |
+| `GET /api/plugins` | Manifests of started or cached offline plugins, including their [form schemas](../relay-sdk/docs/wire-protocol.md#form-schemas). |
 | `GET /api/plugin-states` | Live plugin status and discovery errors. |
 | `GET /api/plugin-installations` | Plugins in `RELAY_PLUGIN_DIR`, with `pluginId`, `pendingRemoval`, and `restartRequired`. |
 | `POST /api/plugin-installations/upload` | Install a local `.tar.gz`; returns `201` and the installation record. |
 | `DELETE /api/plugin-installations/:id` | Schedule package removal; returns the record with `pendingRemoval` and `restartRequired` set. |
 | `GET /api/instance-states` | Live instance status and listener health, if reported. |
 | `POST /api/instances` | Create an instance for a plugin. |
+| `POST /api/instances/:id/options` | Resolve dynamic selector options for the enabled instance. |
 | `POST /api/workflows` | Define a workflow. |
 | `POST /api/workflows/:id/run` | Start a run of that workflow. |
 | `GET /api/runs` | Recorded runs. |
 | `POST /api/runs/:id/resume` | Resume a paused run with `step` or `all`. |
 
 Connect to `/ws` for live events.
+
+An instance accepts the optional top-level `timeoutSeconds`, an integer from 1 to 300, that bounds its `options` and `execute` calls. Omitted or null means the 120 second default.
 
 See the [host source guide](src/AGENTS.md) for internals, or the [SDK quickstart](../relay-sdk/README.md) to build a plugin.

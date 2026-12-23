@@ -14,6 +14,7 @@ Relay is a plugin-friendly workflow application. The host runs workflows; plugin
 
 ## Maintained plugins
 
+- [ACP](plugins/relay-plugin-acp/README.md): ACP text prompts and native project-task dispatch.
 - [GitLab](plugins/relay-plugin-gitlab/README.md): Issue actions and To-Do triggers.
 - [Mattermost](plugins/relay-plugin-mattermost/README.md): Channel and thread actions, mentions, and reactions.
 - [Demo](plugins/relay-plugin-demo/README.md): A reference plugin for local development and tests.
@@ -23,6 +24,7 @@ Relay is a plugin-friendly workflow application. The host runs workflows; plugin
 - Keep platform logic in standalone plugins that use the SDK, not host internals. Use only `RELAY_PLUGIN_DIR` for plugins, whether uploaded or copied manually. Installation and removal take effect on restart. Do not add Git fetching or source builds to the installer without changing its scope.
 - Persistence, secrets, and the unauthenticated, loopback-only API are specified in the [relayd docs](crates/relayd/src/docs/execution-state.md) and the [process lifecycle](crates/relayd/src/docs/process-lifecycle.md).
 - Keep workflows linear. Any future NSH UI uses only the host's HTTP/WebSocket API and renders forms from plugin schemas. No production UI bundle ships today; avoid DOM, React, or npm UI dependencies in the NSH sandbox.
+- Use the shared [form schema contract](crates/relay-sdk/docs/wire-protocol.md#form-schemas) for plugin instance, action, and quick-action forms. Update the contract and focused verification when adding a form keyword or changing its semantics.
 - No custom per-plugin frontend and no model SDK in the kernel. Do not claim an `apps/relay-ui` bundle; none ships.
 
 ## Verification and agents

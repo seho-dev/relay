@@ -12,7 +12,7 @@ Build a Relay plugin in Rust without depending on the host. Start with the [Demo
 
 | Method | Duty |
 | :--- | :--- |
-| `describe() -> PluginManifest` | The [manifest](docs/wire-protocol.md#manifest) returned by `handshake`: config schema, triggers, actions, quick actions. |
+| `describe() -> PluginManifest` | The [manifest](docs/wire-protocol.md#manifest) returned by `handshake`: triggers and [form schemas](docs/wire-protocol.md#form-schemas) for instances, actions, and quick actions. |
 | `start_instance(instance_id, config, emitter)` | Bring one instance up. Keep its state here; the host never inspects it. |
 | `stop_instance(instance_id)` | Tear that instance down. |
 | `resolve_options(instance_id, source, form_state)` | Optional. Supply dynamic form choices. |

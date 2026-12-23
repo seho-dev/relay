@@ -82,6 +82,7 @@ Nothing is re-dispatched, so reopening never resumes an in-flight action.
 ## Configuration storage and secrets
 
 - An instance configuration is stored as one JSON document in `plugin_instances`.
+- An instance also carries the optional top-level `timeoutSeconds`, an integer from 1 to 300. It is a host field that every plugin instance has, and it bounds the `options` and `execute` calls of that instance, quick actions included. When it is omitted or null, those calls use the 120 second default. The host passes it to the plugin in the `start` payload, and omits it when it is unset. No manifest field declares it.
 - Only fields whose schema marks them `x-widget: secret` are encrypted, with AES-256-GCM and a random nonce per value. The key lives in `<RELAY_DATA_DIR>/secret.key`, created with mode `0600`.
 - Every other configuration field is stored as plain JSON.
 - Reads that serve the API redact secret fields to null. The host decrypts only where it needs the plain configuration, for example when starting an instance, resolving options, checking a trigger, validating a workflow, or executing an action.

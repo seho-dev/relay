@@ -19,7 +19,7 @@ Removal is available for any plugin in `RELAY_PLUGIN_DIR` with no saved instance
 
 ## Validation order
 
-1. `PluginDescriptor::validate` checks the id charset and length, `protocolVersion == 1`, the `hostVersion` semver range against the running `relayd` version, and a non-empty command. This runs before any process is spawned.
+1. Before spawning the child, the host validates the id charset and length, `protocolVersion == 1`, the `hostVersion` semver range against the running `relayd` version, and a non-empty command.
 2. A relative command resolves against the descriptor directory; the child working directory is that same directory.
 3. The child environment is cleared and repopulated from the allowlist defined in the [descriptor contract](../../../relay-sdk/docs/wire-protocol.md#descriptor-format). Host API tokens are not forwarded.
 4. The handshake result must match the descriptor `id`, `protocolVersion`, and `hostVersion` string exactly. A mismatch shuts the client down and fails the launch.
@@ -30,7 +30,7 @@ Removal is available for any plugin in `RELAY_PLUGIN_DIR` with no saved instance
 - stdout carries protocol frames only; plugin diagnostics arrive on stderr.
 - One reader task dispatches frames: the `trigger`, `listener_health`, and `log` notifications, or the response for a pending request id.
 - One writer task serializes frames to stdin. Requests carry a `u64` id, so responses may arrive out of order.
-- Every call waits at most 5 seconds.
+- Every call defaults to 120 seconds. The `options` and `execute` calls of an instance use the `timeoutSeconds` of that instance when it is set, an integer from 1 to 300; `handshake`, `start`, and `stop` always keep the default.
 
 ## Failure and invalidation
 
