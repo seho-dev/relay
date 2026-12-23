@@ -1,19 +1,25 @@
-use crate::{model::*, Kernel};
+use crate::{
+    install_archive::{InvalidPackage, PackageTooLarge, MAX_UPLOAD_BYTES},
+    installations::InstallationIssue,
+    model::*,
+    process::validate_plugin_id,
+    Kernel,
+};
 use futures_util::{SinkExt, StreamExt};
 use poem::{
     get, handler,
-    http::StatusCode,
+    http::{header, StatusCode},
     post,
     web::{
         websocket::{Message, WebSocket},
         Data, Json, Path,
     },
-    EndpointExt, IntoResponse, Response, Route,
+    Body, EndpointExt, IntoResponse, Request, Response, Route,
 };
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[derive(RustEmbed)]
 #[folder = "static/"]
@@ -33,6 +39,90 @@ async fn plugins(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<relay_sdk::PluginManif
 async fn plugin_states(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<PluginState>> {
     Json(k.plugin_states())
 }
+
+fn installation_error(error: anyhow::Error) -> poem::Error {
+    let status = match error.downcast_ref::<InstallationIssue>() {
+        Some(InstallationIssue::Conflict(_)) => StatusCode::CONFLICT,
+        Some(InstallationIssue::NotFound) => StatusCode::NOT_FOUND,
+        None if error.is::<InvalidPackage>() => StatusCode::BAD_REQUEST,
+        None if error.is::<PackageTooLarge>() => StatusCode::PAYLOAD_TOO_LARGE,
+        None => {
+            eprintln!("plugin installation: {error:#}");
+            return poem::Error::from_status(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+    };
+    poem::Error::from_string(error.to_string(), status)
+}
+
+#[handler]
+async fn plugin_installations(
+    Data(k): Data<&Arc<Kernel>>,
+) -> poem::Result<Json<Vec<PluginInstallation>>> {
+    k.plugin_installations()
+        .map(Json)
+        .map_err(installation_error)
+}
+
+#[handler]
+async fn upload_plugin(
+    Data(k): Data<&Arc<Kernel>>,
+    request: &Request,
+    Path(segment): Path<String>,
+    body: Body,
+) -> poem::Result<(StatusCode, Json<PluginInstallation>)> {
+    if segment != "upload" {
+        return Err(poem::Error::from_status(StatusCode::NOT_FOUND));
+    }
+    let headers = request.headers();
+    if !headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"application/gzip"))
+    {
+        return Err(poem::Error::from_string(
+            "Content-Type must be application/gzip",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ));
+    }
+    if headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > MAX_UPLOAD_BYTES as u64)
+    {
+        return Err(poem::Error::from_status(StatusCode::PAYLOAD_TOO_LARGE));
+    }
+    let upload = k.plugin_upload.clone().try_acquire_owned().map_err(|_| {
+        poem::Error::from_string(
+            "plugin upload already in progress",
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+    })?;
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(60),
+        body.into_bytes_limit(MAX_UPLOAD_BYTES),
+    )
+    .await
+    .map_err(|_| poem::Error::from_status(StatusCode::REQUEST_TIMEOUT))??;
+    let installation = k
+        .install_plugin(bytes, upload)
+        .await
+        .map_err(installation_error)?;
+    Ok((StatusCode::CREATED, Json(installation)))
+}
+
+#[handler]
+async fn uninstall_plugin(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+) -> poem::Result<Json<PluginInstallation>> {
+    validate_plugin_id(&id)
+        .map_err(|error| poem::Error::from_string(error.to_string(), StatusCode::BAD_REQUEST))?;
+    k.uninstall_plugin(id)
+        .await
+        .map(Json)
+        .map_err(installation_error)
+}
+
 #[handler]
 async fn instance_states(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<InstanceState>>> {
     api(k.instance_states())
@@ -218,6 +308,11 @@ pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
     Route::new()
         .at("/api/plugins", get(plugins))
         .at("/api/plugin-states", get(plugin_states))
+        .at("/api/plugin-installations", get(plugin_installations))
+        .at(
+            "/api/plugin-installations/:id",
+            post(upload_plugin).delete(uninstall_plugin),
+        )
         .at("/api/instance-states", get(instance_states))
         .at("/api/instances", get(instances).post(create_instance))
         .at(

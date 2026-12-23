@@ -81,7 +81,7 @@ Notifications omit `id`.
 
 ## Descriptor format
 
-Each immediate subdirectory of `RELAY_PLUGIN_DIR` may hold `plugin.json`:
+Each plugin lives in its own immediate subdirectory of `RELAY_PLUGIN_DIR` and contains one `plugin.json`. The descriptor can be at the top of that subdirectory or nested inside it:
 
 ```json
 {"id":"example","protocolVersion":1,"hostVersion":"^0.1","command":"./plugin","args":[]}

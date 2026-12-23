@@ -23,6 +23,15 @@ pub struct PluginState {
     pub last_error: Option<String>,
 }
 
+/// On-disk package status, independent of the plugin's runtime state.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInstallation {
+    pub plugin_id: String,
+    pub pending_removal: bool,
+    pub restart_required: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceState {

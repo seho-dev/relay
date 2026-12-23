@@ -1,7 +1,10 @@
 mod engine;
+mod install_archive;
+mod installations;
 mod instances;
 pub mod model;
 mod operations;
+mod plugins;
 pub mod process;
 mod store;
 pub mod template;
@@ -13,10 +16,12 @@ use model::{Event, Instance};
 use relay_sdk::TriggerEvent;
 use std::{collections::HashMap, path::Path, sync::Arc};
 use store::Store;
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
+use tokio::sync::{broadcast, mpsc, Mutex, RwLock, Semaphore};
 
 pub struct Kernel {
     store: Store,
+    installations: installations::Installations,
+    plugin_upload: Arc<Semaphore>,
     plugins: HashMap<String, Arc<process::PluginClient>>,
     plugin_failures: HashMap<String, model::PluginState>,
     instance_status: std::sync::Mutex<HashMap<String, model::InstanceState>>,
@@ -38,20 +43,21 @@ impl Kernel {
         self.operations.drain().await;
     }
     pub async fn open(path: impl AsRef<Path>, plugins: impl AsRef<Path>) -> Result<Arc<Self>> {
-        let store = Store::open(path.as_ref())?;
+        let data = path.as_ref();
+        let store = Store::open(data)?;
+        let cache = data.join("manifests");
+        let (installations, directories) =
+            installations::Installations::open(plugins.as_ref(), &cache)?;
         let instances = store.list::<Instance>("plugin_instances")?;
         Self::recover_runs(&store)?;
         let (tx, mut rx) = mpsc::channel::<TriggerEvent>(128);
         let (events, _) = broadcast::channel(256);
-        let (plugins, plugin_failures) = process::discover(
-            plugins.as_ref(),
-            &path.as_ref().join("manifests"),
-            tx,
-            events.clone(),
-        )
-        .await?;
+        let (plugins, plugin_failures) =
+            process::discover(directories, &cache, tx, events.clone()).await?;
         let kernel = Arc::new(Self {
             store,
+            installations,
+            plugin_upload: Arc::new(Semaphore::new(1)),
             plugins,
             plugin_failures,
             instance_status: std::sync::Mutex::new(HashMap::new()),

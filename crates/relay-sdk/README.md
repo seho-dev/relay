@@ -22,7 +22,7 @@ Build a Relay plugin in Rust without depending on the host. Start with the [Demo
 
 ## Load it locally
 
-Put `plugin.json` in a direct subdirectory of `RELAY_PLUGIN_DIR` (default: `plugins`). For example, if the built executable sits beside the descriptor:
+Put `plugin.json` in a plugin subdirectory of `RELAY_PLUGIN_DIR`, which defaults to `plugins/` next to `relayd`. For example, if the built executable sits beside the descriptor:
 
 ```json
 {

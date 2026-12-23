@@ -6,10 +6,10 @@ Relay is a lightweight, plugin-first workbench for human-in-the-loop workflows. 
 
 ```bash
 cargo build --workspace
-cargo run -p relayd
+RELAY_PLUGIN_DIR="$PWD/plugins" cargo run -p relayd
 ```
 
-The host listens at `http://127.0.0.1:3000` by default. Relay is in early development and does not yet ship a production UI or plugin installer.
+Default address: `http://127.0.0.1:3000`.
 
 ## How Relay compares
 

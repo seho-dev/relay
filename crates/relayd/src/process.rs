@@ -7,8 +7,8 @@ use relay_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
-    path::Path,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
@@ -29,17 +29,7 @@ pub struct PluginDescriptor {
 }
 impl PluginDescriptor {
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            !self.id.is_empty()
-                && self.id.len() <= 128
-                && self
-                    .id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                && self.id != "."
-                && self.id != "..",
-            "invalid plugin id"
-        );
+        validate_plugin_id(&self.id)?;
         ensure!(
             self.protocol_version == PROTOCOL_VERSION,
             "incompatible protocolVersion"
@@ -52,6 +42,20 @@ impl PluginDescriptor {
         ensure!(!self.command.is_empty(), "empty command");
         Ok(())
     }
+}
+
+pub(crate) fn validate_plugin_id(id: &str) -> Result<()> {
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 128
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            && id != "."
+            && id != "..",
+        "invalid plugin id"
+    );
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -607,8 +611,22 @@ impl PluginClient {
     }
 }
 
-pub async fn discover(
-    root: &Path,
+pub(crate) struct PluginDirectory {
+    pub(crate) path: PathBuf,
+    pub(crate) descriptor: Result<(PathBuf, PluginDescriptor)>,
+}
+
+pub(crate) fn read_descriptor(directory: &Path) -> Result<PluginDescriptor> {
+    let path = directory.join("plugin.json");
+    ensure!(
+        std::fs::symlink_metadata(&path)?.is_file(),
+        "not a regular plugin descriptor"
+    );
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+pub(crate) async fn discover(
+    directories: Vec<PluginDirectory>,
     cache: &Path,
     emitter: mpsc::Sender<TriggerEvent>,
     events: tokio::sync::broadcast::Sender<crate::model::Event>,
@@ -616,7 +634,6 @@ pub async fn discover(
     HashMap<String, Arc<PluginClient>>,
     HashMap<String, PluginState>,
 )> {
-    std::fs::create_dir_all(cache)?;
     let mut plugins = HashMap::new();
     let mut failures = HashMap::new();
     for entry in std::fs::read_dir(cache)? {
@@ -633,28 +650,17 @@ pub async fn discover(
             }
         }
     }
-    let mut discovered = std::collections::HashSet::new();
-    if !root.exists() {
-        return Ok((plugins, failures));
-    }
-    let mut directories = std::fs::read_dir(root)?
-        .map(|entry| entry.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    directories.sort();
-    for directory in directories {
-        if !directory.is_dir() {
-            continue;
-        }
-        let mut failed_id = directory
+    let mut discovered = HashSet::new();
+    for PluginDirectory { path, descriptor } in directories {
+        let mut failed_id = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
         let load = async {
-            let descriptor: PluginDescriptor =
-                serde_json::from_slice(&std::fs::read(directory.join("plugin.json"))?)?;
+            let (directory, descriptor) = descriptor?;
             failed_id = descriptor.id.clone();
-            if !discovered.insert(descriptor.id.clone()) {
+            if !discovered.insert(descriptor.id.to_ascii_lowercase()) {
                 eprintln!(
                     "plugin {}: duplicate id {}; first directory wins",
                     directory.display(),
@@ -714,7 +720,7 @@ pub async fn discover(
             }
             Ok(None) => {}
             Err(error) => {
-                let error = format!("{}: {error:#}", directory.display());
+                let error = format!("{}: {error:#}", path.display());
                 eprintln!("plugin {error}");
                 failures.insert(
                     failed_id.clone(),

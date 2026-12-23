@@ -1,20 +1,11 @@
 use super::{model::Instance, Kernel};
-use anyhow::{anyhow, ensure, Context, Result};
-use relay_sdk::{PluginManifest, SelectOption};
+use anyhow::{anyhow, ensure, Result};
+use relay_sdk::SelectOption;
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
 impl Kernel {
-    pub fn plugin_states(&self) -> Vec<crate::model::PluginState> {
-        let mut states = self.plugin_failures.clone();
-        for (id, plugin) in &self.plugins {
-            states.entry(id.clone()).or_insert_with(|| plugin.state());
-        }
-        let mut states: Vec<_> = states.into_values().collect();
-        states.sort_by(|a, b| a.plugin_id.cmp(&b.plugin_id));
-        states
-    }
     pub fn instance_states(&self) -> Result<Vec<crate::model::InstanceState>> {
         use crate::model::{InstanceState, InstanceStatus, PluginStatus};
         let plugins: std::collections::HashMap<_, _> = self
@@ -93,12 +84,6 @@ impl Kernel {
             data: serde_json::json!(state),
         });
     }
-    pub(super) fn plugin(&self, id: &str) -> Result<&Arc<crate::process::PluginClient>> {
-        self.plugins.get(id).context("unknown plugin")
-    }
-    pub fn plugins(&self) -> Vec<PluginManifest> {
-        self.plugins.values().map(|p| p.describe()).collect()
-    }
     fn schema(&self, plugin_id: &str) -> Result<Value> {
         Ok(self.plugin(plugin_id)?.describe().config_schema)
     }
@@ -153,6 +138,12 @@ impl Kernel {
             ensure!(old.plugin_id == instance.plugin_id, "plugin cannot change");
         }
         let schema = self.schema(&instance.plugin_id)?;
+        if create {
+            ensure!(
+                !self.installations.is_pending_removal(&instance.plugin_id)?,
+                "plugin is pending removal"
+            );
+        }
         if let Some(old) = &old {
             let old = self.instance_plain(&old.id)?;
             preserve_secrets(&schema, &mut instance.config, &old.config);

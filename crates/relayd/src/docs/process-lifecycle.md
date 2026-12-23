@@ -5,11 +5,17 @@ Scope: how `relayd` discovers, validates, launches, supervises, and disposes of 
 ## Discovery
 
 - Discovery runs once inside `Kernel::open`, before the HTTP server starts.
-- Each immediate subdirectory of `RELAY_PLUGIN_DIR` may hold a `plugin.json` descriptor with `id`, `protocolVersion`, `hostVersion`, `command`, and optional `args`.
-- Directories are scanned in sorted order. A duplicate `id` keeps the first directory and prints a diagnostic; the second is never started.
+- `RELAY_PLUGIN_DIR` is the only plugin root. Each immediate subdirectory is a plugin tree with one `plugin.json`, which may be nested. Upload, manual placement, and workspace development use that same layout.
+- Plugin subdirectories are scanned in sorted order without following symlinks. A duplicate `id` keeps the first directory (ignoring ASCII case); API uploads do not overwrite an existing ID.
 - A descriptor that fails validation or a process that fails to launch becomes a typed failure state. The kernel still starts.
 - Successful manifests are cached in `<RELAY_DATA_DIR>/manifests/<id>.json`. The cache is read before discovery, so a plugin whose executable is missing still exposes a manifest that lets existing instances be validated and redacted offline. A cached manifest does not authorize execution.
 - A plugin without a successful or cached manifest is not listed by `/api/plugins` and cannot configure instances. Its failure stays visible in `/api/plugin-states`.
+
+## Package installation and removal
+
+Install and remove packages through the [HTTP API](../../README.md#install-a-plugin-package). Upload validates the archive and descriptor and atomically publishes the files without running the executable. Package records describe disk state, not runtime readiness. The next startup launches and handshakes the executable normally.
+
+Removal is available for any plugin in `RELAY_PLUGIN_DIR` with no saved instances. It marks that subdirectory for removal and blocks new instances for the ID. The next startup deletes the subdirectory and cached manifest before launching plugins. Definitions and run history are not deleted.
 
 ## Validation order
 
@@ -60,6 +66,6 @@ An ungraceful host kill cannot run this path. Use an external supervisor when or
 
 ## Security scope
 
-- The HTTP and WebSocket API has no authentication. `RELAY_LISTEN` must resolve to a loopback address; remote binding is refused at startup.
+- `RELAY_LISTEN` must resolve to a loopback address; remote binding is refused at startup. HTTP and WebSocket have no built-in authentication, including package upload and removal.
 - Plugins run as the host user with no OS sandbox, so a descriptor must point at a trusted executable.
 - Process groups contain descendants that stay in the group; deliberately detached descendants are not contained.

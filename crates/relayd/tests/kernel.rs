@@ -1596,3 +1596,210 @@ async fn invalid_config_reports_a_fixed_error_without_the_secret() {
         .unwrap();
     assert!(stored.config["autoPing"].is_null());
 }
+
+const INSTALLATIONS: &str = "/api/plugin-installations";
+const INSTALL_UPLOAD: &str = "/api/plugin-installations/upload";
+const INSTALL_DEMO: &str = "/api/plugin-installations/demo";
+
+fn demo_archive(binary: Option<&std::path::Path>) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut archive = tar::Builder::new(encoder);
+    let descriptor = br#"{"id":"demo","protocolVersion":1,"hostVersion":"^0.1","command":"../../target/debug/fixture"}"#;
+    let mut header = tar::Header::new_gnu();
+    header.set_size(descriptor.len() as u64);
+    header.set_mode(0o644);
+    archive
+        .append_data(
+            &mut header,
+            "plugins/relay-plugin-demo/plugin.json",
+            &descriptor[..],
+        )
+        .unwrap();
+    if let Some(binary) = binary {
+        let mut file = std::fs::File::open(binary).unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(file.metadata().unwrap().len());
+        header.set_mode(0o755);
+        archive
+            .append_data(&mut header, "target/debug/fixture", &mut file)
+            .unwrap();
+    }
+    archive.into_inner().unwrap().finish().unwrap()
+}
+
+#[tokio::test]
+async fn plugin_installation_preserves_layout_and_removes_on_restart() {
+    use poem::http::StatusCode;
+
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let root = directory.path().join("plugins");
+    let outside = data.join("plugins/demo");
+    write_descriptor(
+        &outside,
+        json!({"id":"demo","protocolVersion":1,"hostVersion":"^0.1","command":fixture_binary(),"args":[]}),
+    );
+
+    let kernel = Kernel::open(&data, &root).await.unwrap();
+    let client = TestClient::new(relayd::web::app(kernel.clone()));
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([]))
+        .await;
+    assert!(kernel.plugin_states().is_empty());
+    let package = demo_archive(Some(&fixture_binary()));
+    let upload = || {
+        client
+            .post(INSTALL_UPLOAD)
+            .header("Content-Type", "application/gzip")
+            .body(package.clone())
+    };
+    let installed = json!({"pluginId":"demo","pendingRemoval":false,"restartRequired":true});
+    let response = upload().send().await;
+    response.assert_status(StatusCode::CREATED);
+    response.assert_json(&installed).await;
+    upload().send().await.assert_status(StatusCode::CONFLICT);
+    let files = root.join("demo");
+    assert!(files
+        .join("plugins/relay-plugin-demo/plugin.json")
+        .is_file());
+    assert!(files.join("target/debug/fixture").is_file());
+    assert!(kernel.plugin_states().is_empty());
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([installed]))
+        .await;
+    kernel.shutdown().await;
+
+    let kernel = Kernel::open(&data, &root).await.unwrap();
+    let client = TestClient::new(relayd::web::app(kernel.clone()));
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([{"pluginId":"demo","pendingRemoval":false,"restartRequired":false}]))
+        .await;
+
+    let instance = Instance {
+        id: "package-instance".into(),
+        plugin_id: "demo".into(),
+        name: "Package instance".into(),
+        config: json!({"name":"Package instance","token":"fixture"}),
+        enabled: false,
+    };
+    kernel.save_instance(instance.clone(), true).await.unwrap();
+    let remove = || client.delete(INSTALL_DEMO);
+    remove().send().await.assert_status(StatusCode::CONFLICT);
+    kernel.delete_instance(&instance.id).await.unwrap();
+    let response = remove().send().await;
+    response.assert_status(StatusCode::OK);
+    response
+        .assert_json(json!({"pluginId":"demo","pendingRemoval":true,"restartRequired":true}))
+        .await;
+    assert!(kernel.save_instance(instance, true).await.is_err());
+    assert!(files.is_dir());
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    assert!(data.join("manifests/demo.json").is_file());
+    kernel.shutdown().await;
+
+    let kernel = Kernel::open(&data, &root).await.unwrap();
+    assert!(kernel.plugin_states().is_empty());
+    assert!(kernel.plugins().is_empty());
+    assert!(!files.exists());
+    assert!(!data.join("manifests/demo.json").exists());
+    assert!(outside.join("plugin.json").is_file());
+    TestClient::new(relayd::web::app(kernel))
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([]))
+        .await;
+}
+
+#[tokio::test]
+async fn plugin_installation_rejects_invalid_uploads_and_allows_manual_removal() {
+    use poem::http::StatusCode;
+
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let root = directory.path().join("plugins");
+    let manual = root.join("manual-demo");
+    write_descriptor(
+        &manual,
+        json!({"id":"demo","protocolVersion":1,"hostVersion":"^0.1","command":fixture_binary(),"args":[]}),
+    );
+    let kernel = Kernel::open(data, &root).await.unwrap();
+    let client = TestClient::new(relayd::web::app(kernel.clone()));
+    let listed = json!([{"pluginId":"demo","pendingRemoval":false,"restartRequired":false}]);
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(&listed)
+        .await;
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    let upload = || {
+        client
+            .post(INSTALL_UPLOAD)
+            .header("Content-Type", "application/gzip")
+    };
+    upload()
+        .header("Content-Length", (64 * 1024 * 1024 + 1).to_string())
+        .send()
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    upload()
+        .body(demo_archive(None))
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    upload()
+        .body(demo_archive(Some(&fixture_binary())))
+        .send()
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    client
+        .delete(INSTALL_UPLOAD)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    assert!(manual.join("plugin.json").is_file());
+    assert!(data.join("manifests/demo.json").is_file());
+    let response = client.delete(INSTALL_DEMO).send().await;
+    response.assert_status(StatusCode::OK);
+    response
+        .assert_json(json!({"pluginId":"demo","pendingRemoval":true,"restartRequired":true}))
+        .await;
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([{"pluginId":"demo","pendingRemoval":true,"restartRequired":true}]))
+        .await;
+    assert!(manual.is_dir());
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    kernel.shutdown().await;
+
+    let kernel = Kernel::open(data, &root).await.unwrap();
+    assert!(kernel.plugin_states().is_empty());
+    assert!(kernel.plugins().is_empty());
+    assert!(!manual.exists());
+    assert!(!data.join("manifests/demo.json").exists());
+    let client = TestClient::new(relayd::web::app(kernel));
+    client
+        .get(INSTALLATIONS)
+        .send()
+        .await
+        .assert_json(json!([]))
+        .await;
+    client
+        .delete(INSTALL_DEMO)
+        .send()
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+}

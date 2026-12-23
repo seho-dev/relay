@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context};
 use relayd::{web, Kernel};
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::PathBuf};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -21,7 +21,14 @@ async fn main() -> anyhow::Result<()> {
     tokio::pin!(stop);
     let directory = std::env::var("RELAY_DATA_DIR").unwrap_or_else(|_| "relay-data".into());
     let address = std::env::var("RELAY_LISTEN").unwrap_or_else(|_| "127.0.0.1:3000".into());
-    let plugins = std::env::var("RELAY_PLUGIN_DIR").unwrap_or_else(|_| "plugins".into());
+    let plugins = match std::env::var_os("RELAY_PLUGIN_DIR") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()
+            .context("locate relayd executable")?
+            .parent()
+            .context("relayd executable has no parent directory")?
+            .join("plugins"),
+    };
     let address = match address.parse::<SocketAddr>() {
         Ok(address) => address,
         Err(_) => tokio::select! {

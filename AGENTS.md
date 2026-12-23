@@ -20,8 +20,8 @@ Relay is a plugin-friendly workflow application. The host runs workflows; plugin
 
 ## Boundaries
 
-- Keep platform logic in standalone plugins that use the SDK, not host internals. The host loads plugins at startup; no installer is shipped.
-- Persistence, secrets, and the no-authentication loopback-only API are specified in the [relayd docs](crates/relayd/src/docs/execution-state.md) and the [process lifecycle](crates/relayd/src/docs/process-lifecycle.md).
+- Keep platform logic in standalone plugins that use the SDK, not host internals. Use only `RELAY_PLUGIN_DIR` for plugins, whether uploaded or copied manually. Installation and removal take effect on restart. Do not add Git fetching or source builds to the installer without changing its scope.
+- Persistence, secrets, and the unauthenticated, loopback-only API are specified in the [relayd docs](crates/relayd/src/docs/execution-state.md) and the [process lifecycle](crates/relayd/src/docs/process-lifecycle.md).
 - Keep workflows linear. Any future NSH UI uses only the host's HTTP/WebSocket API and renders forms from plugin schemas. No production UI bundle ships today; avoid DOM, React, or npm UI dependencies in the NSH sandbox.
 - No custom per-plugin frontend and no model SDK in the kernel. Do not claim an `apps/relay-ui` bundle; none ships.
 
