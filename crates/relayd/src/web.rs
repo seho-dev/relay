@@ -30,6 +30,14 @@ async fn plugins(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<relay_sdk::PluginManif
     Json(k.plugins())
 }
 #[handler]
+async fn plugin_states(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<PluginState>> {
+    Json(k.plugin_states())
+}
+#[handler]
+async fn instance_states(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<InstanceState>>> {
+    api(k.instance_states())
+}
+#[handler]
 async fn instances(Data(k): Data<&Arc<Kernel>>) -> poem::Result<Json<Vec<Instance>>> {
     api(k.instances())
 }
@@ -209,6 +217,8 @@ async fn static_asset(Path(path): Path<String>) -> poem::Result<Response> {
 pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
     Route::new()
         .at("/api/plugins", get(plugins))
+        .at("/api/plugin-states", get(plugin_states))
+        .at("/api/instance-states", get(instance_states))
         .at("/api/instances", get(instances).post(create_instance))
         .at(
             "/api/instances/:id",

@@ -1,6 +1,8 @@
 mod engine;
+mod instances;
 pub mod model;
-mod registry;
+mod operations;
+pub mod process;
 mod store;
 pub mod template;
 pub mod web;
@@ -8,34 +10,72 @@ mod workflow;
 
 use anyhow::Result;
 use model::{Event, Instance};
-use relay_sdk::{RelayPlugin, TriggerEmitter, TriggerEvent};
+use relay_sdk::TriggerEvent;
 use std::{collections::HashMap, path::Path, sync::Arc};
 use store::Store;
 use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 
-pub type Registry = HashMap<String, Arc<dyn RelayPlugin>>;
-
 pub struct Kernel {
     store: Store,
-    pub registry: Registry,
-    emitter: TriggerEmitter,
+    plugins: HashMap<String, Arc<process::PluginClient>>,
+    plugin_failures: HashMap<String, model::PluginState>,
+    instance_status: std::sync::Mutex<HashMap<String, model::InstanceState>>,
     pub events: broadcast::Sender<Event>,
     instances_lock: RwLock<()>,
+    operations: operations::Operations,
     runs: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Kernel {
-    pub async fn open(path: impl AsRef<Path>, registry: Registry) -> Result<Arc<Self>> {
+    pub async fn shutdown(&self) {
+        self.operations.close();
+        for plugin in self.plugins.values() {
+            plugin.shutdown();
+        }
+        for plugin in self.plugins.values() {
+            plugin.wait_stopped().await;
+        }
+        self.operations.drain().await;
+    }
+    pub async fn open(path: impl AsRef<Path>, plugins: impl AsRef<Path>) -> Result<Arc<Self>> {
+        let store = Store::open(path.as_ref())?;
+        let instances = store.list::<Instance>("plugin_instances")?;
+        Self::recover_runs(&store)?;
         let (tx, mut rx) = mpsc::channel::<TriggerEvent>(128);
         let (events, _) = broadcast::channel(256);
+        let (plugins, plugin_failures) = process::discover(
+            plugins.as_ref(),
+            &path.as_ref().join("manifests"),
+            tx,
+            events.clone(),
+        )
+        .await?;
         let kernel = Arc::new(Self {
-            store: Store::open(path.as_ref())?,
-            registry,
-            emitter: TriggerEmitter(tx),
+            store,
+            plugins,
+            plugin_failures,
+            instance_status: std::sync::Mutex::new(HashMap::new()),
             events,
             instances_lock: RwLock::new(()),
+            operations: operations::Operations::default(),
             runs: Mutex::new(HashMap::new()),
         });
+        for instance in instances {
+            if instance.enabled {
+                let result = async {
+                    let instance = kernel.instance_plain(&instance.id)?;
+                    kernel
+                        .plugin(&instance.plugin_id)?
+                        .start_instance(&instance.id, instance.config)
+                        .await
+                }
+                .await;
+                kernel.record_instance_state(&instance, &result);
+                if let Err(error) = result {
+                    eprintln!("instance {}: {error:#}", instance.id);
+                }
+            }
+        }
         let weak = Arc::downgrade(&kernel);
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
@@ -47,15 +87,36 @@ impl Kernel {
                 }
             }
         });
-        for instance in kernel.store.list::<Instance>("plugin_instances")? {
-            if instance.enabled {
-                let instance = kernel.instance_plain(&instance.id)?;
-                kernel
-                    .plugin(&instance.plugin_id)?
-                    .start_instance(&instance.id, instance.config, kernel.emitter.clone())
-                    .await?;
+        Ok(kernel)
+    }
+
+    fn recover_runs(store: &Store) -> Result<()> {
+        for mut run in store.list::<model::Run>("runs")? {
+            let mut interrupted = false;
+            for step in &mut run.steps {
+                if step.status == model::StepStatus::Running {
+                    step.status = model::StepStatus::Unknown;
+                    step.error =
+                        Some("host interrupted after dispatch; do not retry automatically".into());
+                    interrupted = true;
+                }
+            }
+            for action in &mut run.quick_actions {
+                if action.status == model::QuickActionStatus::Running {
+                    action.status = model::QuickActionStatus::Unknown;
+                    action.error = Some("host interrupted after dispatch".into());
+                    interrupted = true;
+                }
+            }
+            if run.status == model::RunStatus::Running {
+                run.status = model::RunStatus::Unknown;
+                run.error = Some("host interrupted".into());
+                interrupted = true;
+            }
+            if interrupted {
+                store.put("runs", &run.id, &run)?;
             }
         }
-        Ok(kernel)
+        Ok(())
     }
 }

@@ -37,10 +37,12 @@ impl DemoPlugin {
 }
 
 #[async_trait]
-impl RelayPlugin for DemoPlugin {
+impl PluginHandler for DemoPlugin {
     fn describe(&self) -> PluginManifest {
         PluginManifest {
             id: "demo".into(),
+            protocol_version: PROTOCOL_VERSION,
+            host_version: "^0.1".into(),
             name: "Demo".into(),
             config_schema: json!({"type":"object","properties":{
                 "name":{"type":"string","title":"Name","x-widget":"text"},
@@ -152,6 +154,9 @@ impl RelayPlugin for DemoPlugin {
             .await?;
         let result = match ctx.action_id.as_str() {
             "demo.produce" => {
+                if let Some(payload) = ctx.params.get("triggerPayload") {
+                    self.ping(&ctx.instance_id, payload.clone()).await?;
+                }
                 ctx.log_tx.send("producing item".into()).await?;
                 let output = json!({"params":ctx.params,"instance":ctx.instance_config["name"]});
                 ExecuteOutput {

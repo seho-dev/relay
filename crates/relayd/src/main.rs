@@ -1,19 +1,58 @@
-use relayd::{web, Kernel, Registry};
-use std::sync::Arc;
+use anyhow::{ensure, Context};
+use relayd::{web, Kernel};
+use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let registry: Registry = [(
-        "demo".into(),
-        Arc::new(relay_plugin_demo::DemoPlugin::default()) as Arc<dyn relay_sdk::RelayPlugin>,
-    )]
-    .into_iter()
-    .collect();
+    #[cfg(unix)]
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let stop = async move {
+        #[cfg(unix)]
+        tokio::select! {
+            signal = interrupt.recv() => { signal.context("SIGINT stream closed")?; }
+            signal = terminate.recv() => { signal.context("SIGTERM stream closed")?; }
+        }
+        #[cfg(not(unix))]
+        tokio::signal::ctrl_c().await?;
+        anyhow::Ok(())
+    };
+    tokio::pin!(stop);
     let directory = std::env::var("RELAY_DATA_DIR").unwrap_or_else(|_| "relay-data".into());
     let address = std::env::var("RELAY_LISTEN").unwrap_or_else(|_| "127.0.0.1:3000".into());
-    let kernel = Kernel::open(directory, registry).await?;
-    poem::Server::new(poem::listener::TcpListener::bind(address))
-        .run(web::app(kernel))
-        .await?;
+    let plugins = std::env::var("RELAY_PLUGIN_DIR").unwrap_or_else(|_| "plugins".into());
+    let address = match address.parse::<SocketAddr>() {
+        Ok(address) => address,
+        Err(_) => tokio::select! {
+            biased;
+            result = &mut stop => { result?; return Ok(()); }
+            result = tokio::net::lookup_host(&address) => {
+                result?.next().context("RELAY_LISTEN resolved to no addresses")?
+            }
+        },
+    };
+    ensure!(
+        address.ip().is_loopback(),
+        "RELAY_LISTEN must use a loopback address; remote binding is not supported"
+    );
+    let initialization = Kernel::open(directory, plugins);
+    tokio::pin!(initialization);
+    let kernel = tokio::select! {
+        biased;
+        result = &mut stop => {
+            let kernel = initialization.await?;
+            kernel.shutdown().await;
+            result?;
+            return Ok(());
+        }
+        result = &mut initialization => result?,
+    };
+    let server = poem::Server::new(poem::listener::TcpListener::bind(address));
+    tokio::select! {
+        biased;
+        result=&mut stop=>{kernel.shutdown().await;result?;},
+        result=server.run(web::app(kernel.clone()))=>{kernel.shutdown().await;result?;},
+    }
     Ok(())
 }

@@ -1,5 +1,8 @@
 use super::{
-    model::{Event, ExecutionMode, QuickActionRecord, Run, StepResult},
+    model::{
+        Event, EventKind, ExecutionMode, QuickActionRecord, QuickActionStatus, Run, RunStatus,
+        StepResult, StepStatus,
+    },
     template, Kernel,
 };
 use anyhow::{anyhow, ensure, Context, Result};
@@ -8,6 +11,14 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
+
+const MAX_RUN_LOGS: usize = 1024;
+const MAX_RUN_LOG_BYTES: usize = 256 * 1024;
+
+fn log_fits(logs: &[String], log: &str) -> bool {
+    logs.len() < MAX_RUN_LOGS
+        && logs.iter().map(String::len).sum::<usize>() + log.len() <= MAX_RUN_LOG_BYTES
+}
 
 impl Kernel {
     pub fn runs(&self) -> Result<Vec<Run>> {
@@ -22,19 +33,28 @@ impl Kernel {
     fn persist(&self, run: &Run) -> Result<()> {
         self.store.put("runs", &run.id, run)?;
         let _ = self.events.send(Event {
-            run_id: run.id.clone(),
-            kind: "state".into(),
+            run_id: Some(run.id.clone()),
+            plugin_id: None,
+            instance_id: None,
+            kind: EventKind::State,
             data: json!({"status":run.status,"cursor":run.cursor}),
         });
         Ok(())
     }
     pub async fn start_run(self: &Arc<Self>, workflow_id: &str, trigger: Value) -> Result<Run> {
+        let kernel = self.clone();
+        let workflow_id = workflow_id.to_owned();
+        self.operations
+            .run(async move { kernel.start_run_inner(&workflow_id, trigger).await })
+            .await
+    }
+    async fn start_run_inner(&self, workflow_id: &str, trigger: Value) -> Result<Run> {
         let workflow = self.store.get("workflows", workflow_id)?;
         let mut run = Run {
             id: Uuid::new_v4().to_string(),
             workflow,
             trigger,
-            status: "running".into(),
+            status: RunStatus::Running,
             cursor: 0,
             approve_all: false,
             resolved_config: None,
@@ -51,8 +71,11 @@ impl Kernel {
         Ok(run)
     }
     pub(super) async fn dispatch(self: &Arc<Self>, event: TriggerEvent) -> Result<()> {
-        if !self.instance_plain(&event.instance_id)?.enabled {
-            return Ok(());
+        {
+            let _guard = self.instances_lock.read().await;
+            if !self.instance_plain(&event.instance_id)?.enabled {
+                return Ok(());
+            }
         }
         for workflow in self.workflows()? {
             if workflow.enabled
@@ -113,9 +136,22 @@ impl Kernel {
                 .context("unknown action")?
                 .schema
         };
-        jsonschema::validate(schema, &params).map_err(|e| anyhow!(e.to_string()))?;
+        jsonschema::validate(schema, &params).map_err(|_| anyhow!("invalid action parameters"))?;
         let (log_tx, mut log_rx) = mpsc::channel(64);
+        let execution_id = if quick {
+            run.quick_actions
+                .last()
+                .context("missing quick execution")?
+                .execution_id
+                .clone()
+        } else {
+            run.steps
+                .get(run.cursor)
+                .and_then(|s| s.execution_id.clone())
+                .context("missing step execution")?
+        };
         let future = plugin.execute(ExecuteContext {
+            execution_id,
             instance_id: instance_id.into(),
             instance_config: instance.config,
             action_id: action_id.into(),
@@ -128,27 +164,61 @@ impl Kernel {
         loop {
             tokio::select! {
                 output = &mut future => { result = output; break; }
-                Some(log) = log_rx.recv() => { self.log(run, log)?; }
+                Some(log) = log_rx.recv() => { if let Err(error)=self.log(run, log) {eprintln!("run {} log persistence: {error:#}",run.id);} }
             }
         }
         while let Ok(log) = log_rx.try_recv() {
-            self.log(run, log)?;
+            if let Err(error) = self.log(run, log) {
+                eprintln!("run {} log persistence: {error:#}", run.id);
+            }
         }
         result
     }
     fn log(&self, run: &mut Run, log: String) -> Result<()> {
+        if !log_fits(&run.logs, &log) {
+            return Ok(());
+        }
         run.logs.push(log.clone());
         self.store.put("runs", &run.id, run)?;
         let _ = self.events.send(Event {
-            run_id: run.id.clone(),
-            kind: "log".into(),
+            run_id: Some(run.id.clone()),
+            plugin_id: None,
+            instance_id: None,
+            kind: EventKind::Log,
             data: json!(log),
         });
         Ok(())
     }
     async fn advance(&self, run: &mut Run, approve_current: bool) -> Result<()> {
         if let Err(error) = self.advance_steps(run, approve_current).await {
-            run.status = "failed".into();
+            run.status = if error.is::<crate::process::UnknownExecution>() {
+                RunStatus::Unknown
+            } else {
+                RunStatus::Failed
+            };
+            if run.steps.len() > run.cursor {
+                run.steps[run.cursor].status = if run.status == RunStatus::Unknown {
+                    StepStatus::Unknown
+                } else {
+                    StepStatus::Failed
+                };
+                run.steps[run.cursor].error = Some(error.to_string());
+            } else {
+                if let Some(step) = run.workflow.steps.get(run.cursor) {
+                    run.steps.push(StepResult {
+                        execution_id: None,
+                        id: step.id.clone(),
+                        status: if run.status == RunStatus::Unknown {
+                            StepStatus::Unknown
+                        } else {
+                            StepStatus::Failed
+                        },
+                        error: Some(error.to_string()),
+                        resolved_config: run.resolved_config.clone().unwrap_or(Value::Null),
+                        output: Value::Null,
+                    });
+                }
+            }
             run.error = Some(error.to_string());
         }
         self.persist(run)
@@ -162,7 +232,9 @@ impl Kernel {
                     if !template::condition(when, &context)? {
                         run.steps.push(StepResult {
                             id: step.id,
-                            status: "skipped".into(),
+                            execution_id: None,
+                            status: StepStatus::Skipped,
+                            error: None,
                             resolved_config: Value::Null,
                             output: Value::Null,
                         });
@@ -175,13 +247,22 @@ impl Kernel {
             }
             if step.execution_mode == ExecutionMode::Manual && !run.approve_all && !approve_current
             {
-                run.status = "waiting_approval".into();
+                run.status = RunStatus::WaitingApproval;
                 return Ok(());
             }
             approve_current = false;
-            run.status = "running".into();
+            run.status = RunStatus::Running;
             self.persist(run)?;
             let params = run.resolved_config.clone().unwrap();
+            run.steps.push(StepResult {
+                execution_id: Some(Uuid::new_v4().to_string()),
+                id: step.id.clone(),
+                status: StepStatus::Running,
+                error: None,
+                resolved_config: params.clone(),
+                output: Value::Null,
+            });
+            self.persist(run)?;
             let output = self
                 .execute(
                     run,
@@ -192,22 +273,24 @@ impl Kernel {
                 )
                 .await?;
             run.artifacts.extend(output.artifacts);
-            run.steps.push(StepResult {
+            run.steps[run.cursor] = StepResult {
                 id: step.id,
-                status: "completed".into(),
+                execution_id: run.steps[run.cursor].execution_id.clone(),
+                status: StepStatus::Completed,
+                error: None,
                 resolved_config: params,
                 output: output.output,
-            });
+            };
             run.resolved_config = None;
             run.cursor += 1;
             self.persist(run)?;
         }
-        run.status = "completed".into();
+        run.status = RunStatus::Completed;
         Ok(())
     }
     fn ensure_manual_step(run: &Run, step_id: &str) -> Result<()> {
         ensure!(
-            run.status == "waiting_approval",
+            run.status == RunStatus::WaitingApproval,
             "run is not awaiting approval"
         );
         ensure!(
@@ -227,8 +310,15 @@ impl Kernel {
         self.persist(&run)?;
         Ok(run)
     }
-    pub async fn resume(&self, id: &str, step_id: &str, mode: &str) -> Result<Run> {
+    pub async fn resume(self: &Arc<Self>, id: &str, step_id: &str, mode: &str) -> Result<Run> {
         ensure!(mode == "step" || mode == "all", "mode must be step or all");
+        let kernel = self.clone();
+        let (id, step_id, mode) = (id.to_owned(), step_id.to_owned(), mode.to_owned());
+        self.operations
+            .run(async move { kernel.resume_inner(&id, &step_id, &mode).await })
+            .await
+    }
+    async fn resume_inner(&self, id: &str, step_id: &str, mode: &str) -> Result<Run> {
         let lock = self.run_lock(id).await;
         let _guard = lock.lock().await;
         let mut run = self.run(id)?;
@@ -241,12 +331,30 @@ impl Kernel {
         let lock = self.run_lock(id).await;
         let _guard = lock.lock().await;
         let mut run = self.run(id)?;
-        ensure!(run.status != "running", "run is running");
-        run.status = "archived".into();
+        ensure!(run.status != RunStatus::Running, "run is running");
+        run.status = RunStatus::Archived;
         self.persist(&run)?;
         Ok(run)
     }
     pub async fn quick_action(
+        self: &Arc<Self>,
+        id: &str,
+        instance_id: &str,
+        action_id: &str,
+        params: Value,
+    ) -> Result<Run> {
+        let kernel = self.clone();
+        let (id, instance_id, action_id) =
+            (id.to_owned(), instance_id.to_owned(), action_id.to_owned());
+        self.operations
+            .run(async move {
+                kernel
+                    .quick_action_inner(&id, &instance_id, &action_id, params)
+                    .await
+            })
+            .await
+    }
+    async fn quick_action_inner(
         &self,
         id: &str,
         instance_id: &str,
@@ -256,10 +364,25 @@ impl Kernel {
         let lock = self.run_lock(id).await;
         let _guard = lock.lock().await;
         let mut run = self.run(id)?;
-        ensure!(run.status != "archived", "run archived");
+        ensure!(run.status != RunStatus::Archived, "run archived");
+        run.quick_actions.push(QuickActionRecord {
+            execution_id: Uuid::new_v4().to_string(),
+            status: QuickActionStatus::Running,
+            instance_id: instance_id.into(),
+            action_id: action_id.into(),
+            params: params.clone(),
+            result: None,
+            error: None,
+        });
+        self.persist(&run)?;
         let result = self
             .execute(&mut run, instance_id, action_id, params.clone(), true)
             .await;
+        let status = match &result {
+            Ok(_) => QuickActionStatus::Completed,
+            Err(e) if e.is::<crate::process::UnknownExecution>() => QuickActionStatus::Unknown,
+            Err(_) => QuickActionStatus::Failed,
+        };
         let (output, error) = match result {
             Ok(out) => {
                 run.artifacts.extend(out.artifacts.clone());
@@ -267,13 +390,16 @@ impl Kernel {
             }
             Err(e) => (None, Some(e.to_string())),
         };
-        run.quick_actions.push(QuickActionRecord {
+        let execution_id = run.quick_actions.last().unwrap().execution_id.clone();
+        *run.quick_actions.last_mut().unwrap() = QuickActionRecord {
+            execution_id,
+            status,
             instance_id: instance_id.into(),
             action_id: action_id.into(),
             params,
             result: output,
             error,
-        });
+        };
         self.persist(&run)?;
         Ok(run)
     }

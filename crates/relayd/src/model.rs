@@ -2,6 +2,37 @@ use relay_sdk::{ContextArtifact, ExecuteOutput};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+macro_rules! status {
+    ($name:ident {$($variant:ident => $wire:literal),* $(,)?}) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {$(#[serde(rename=$wire)] $variant),*}
+    }
+}
+status!(PluginStatus {Ready=>"ready",Stopped=>"stopped",Failed=>"failed"});
+status!(InstanceStatus {Running=>"running",Stopped=>"stopped",Failed=>"failed"});
+status!(RunStatus {Running=>"running",WaitingApproval=>"waiting_approval",Completed=>"completed",Failed=>"failed",Unknown=>"unknown",Archived=>"archived"});
+status!(StepStatus {Running=>"running",Completed=>"completed",Skipped=>"skipped",Failed=>"failed",Unknown=>"unknown"});
+status!(QuickActionStatus {Running=>"running",Completed=>"completed",Failed=>"failed",Unknown=>"unknown"});
+status!(EventKind {State=>"state",Log=>"log",Plugin=>"plugin",Instance=>"instance",ListenerHealth=>"listener_health"});
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginState {
+    pub plugin_id: String,
+    pub status: PluginStatus,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceState {
+    pub instance_id: String,
+    pub status: InstanceStatus,
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener_health: Option<relay_sdk::ListenerHealth>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Instance {
@@ -61,8 +92,10 @@ fn enabled_by_default() -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepResult {
+    pub execution_id: Option<String>,
     pub id: String,
-    pub status: String,
+    pub status: StepStatus,
+    pub error: Option<String>,
     pub resolved_config: Value,
     pub output: Value,
 }
@@ -70,6 +103,8 @@ pub struct StepResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickActionRecord {
+    pub execution_id: String,
+    pub status: QuickActionStatus,
     pub instance_id: String,
     pub action_id: String,
     pub params: Value,
@@ -83,7 +118,7 @@ pub struct Run {
     pub id: String,
     pub workflow: Workflow,
     pub trigger: Value,
-    pub status: String,
+    pub status: RunStatus,
     pub cursor: usize,
     pub approve_all: bool,
     pub resolved_config: Option<Value>,
@@ -97,7 +132,12 @@ pub struct Run {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    pub run_id: String,
-    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub kind: EventKind,
     pub data: Value,
 }

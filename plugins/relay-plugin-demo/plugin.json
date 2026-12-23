@@ -1,0 +1,7 @@
+{
+  "id": "demo",
+  "protocolVersion": 1,
+  "hostVersion": "^0.1",
+  "command": "../../target/debug/relay-plugin-demo",
+  "args": []
+}

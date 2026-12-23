@@ -4,10 +4,395 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+pub const QUEUE_CAPACITY: usize = 128;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RpcError {
+    pub code: i32,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Message {
+    pub jsonrpc: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<RpcError>,
+}
+fn present_value<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Value>, D::Error> {
+    Ok(Some(Value::deserialize(d)?))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandshakeRequest {
+    pub protocol_version: u32,
+    pub host_version: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartRequest {
+    pub instance_id: String,
+    pub config: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StopRequest {
+    pub instance_id: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OptionsRequest {
+    pub instance_id: String,
+    pub source: String,
+    pub form_state: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LogNotification {
+    pub execution_id: String,
+    pub message: String,
+}
+impl Message {
+    pub fn request(id: Option<u64>, method: &str, params: Value) -> Self {
+        Self {
+            jsonrpc: "2.0".into(),
+            id,
+            method: Some(method.into()),
+            params: Some(params),
+            result: None,
+            error: None,
+        }
+    }
+}
+
+pub async fn read_message<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<Message>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut frame = Vec::new();
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            anyhow::ensure!(frame.is_empty(), "truncated frame");
+            return Ok(None);
+        }
+        let length = chunk
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|n| n + 1)
+            .unwrap_or(chunk.len());
+        anyhow::ensure!(
+            frame.len() + length <= MAX_FRAME_BYTES,
+            "frame exceeds limit"
+        );
+        let complete = chunk[length - 1] == b'\n';
+        frame.extend_from_slice(&chunk[..length]);
+        reader.consume(length);
+        if complete {
+            let message: Message = serde_json::from_slice(&frame)?;
+            anyhow::ensure!(message.jsonrpc == "2.0", "invalid JSON-RPC version");
+            anyhow::ensure!(
+                if message.method.is_some() {
+                    message.params.is_some() && message.result.is_none() && message.error.is_none()
+                } else {
+                    message.id.is_some()
+                        && (message.result.is_some() != message.error.is_some())
+                        && message.params.is_none()
+                },
+                "invalid envelope"
+            );
+            return Ok(Some(message));
+        }
+    }
+}
+pub async fn write_message<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    message: &Message,
+) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let bytes = encode_message(message)?;
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+pub fn encode_message(message: &Message) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(message)?;
+    bytes.push(b'\n');
+    anyhow::ensure!(bytes.len() <= MAX_FRAME_BYTES, "frame exceeds limit");
+    Ok(bytes)
+}
+
+#[derive(Debug)]
+pub struct UncertainExecution(pub String);
+impl std::fmt::Display for UncertainExecution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for UncertainExecution {}
+
+fn response_frame(mut message: Message, execution: bool) -> Result<Vec<u8>> {
+    match encode_message(&message) {
+        Ok(frame) => Ok(frame),
+        Err(_) => {
+            message.result = None;
+            message.error = Some(RpcError {
+                code: if execution { -32002 } else { -32000 },
+                message: "response exceeds frame limit".into(),
+            });
+            encode_message(&message)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecuteRequest {
+    pub execution_id: String,
+    pub instance_id: String,
+    pub instance_config: Value,
+    pub action_id: String,
+    pub params: Value,
+    pub artifacts: Vec<ContextArtifact>,
+}
+
+pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Result<()> {
+    use serde_json::json;
+    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE_CAPACITY);
+    let mut writer = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        use tokio::io::AsyncWriteExt;
+        while let Some(frame) = rx.recv().await {
+            stdout.write_all(&frame).await?;
+            stdout.flush().await?;
+        }
+        anyhow::Ok(())
+    });
+    let (triggers, mut trigger_rx) = mpsc::channel(QUEUE_CAPACITY);
+    let listeners = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        std::sync::Arc<tokio::sync::Mutex<bool>>,
+    >::new()));
+    let notifications = tx.clone();
+    let forward = tokio::spawn(async move {
+        while let Some(event) = trigger_rx.recv().await {
+            let Ok(frame) = encode_message(&Message::request(None, "trigger", json!(event))) else {
+                continue;
+            };
+            if notifications.send(frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut stdin = tokio::io::BufReader::new(tokio::io::stdin());
+    let mut ready = false;
+    let mut tasks = tokio::task::JoinSet::new();
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(QUEUE_CAPACITY));
+    loop {
+        let request = tokio::select! {result=read_message(&mut stdin)=>result?,result=&mut writer=>{result??;return Ok(());}};
+        let Some(request) = request else {
+            break;
+        };
+        let Some(id) = request.id else {
+            anyhow::bail!("host notifications unsupported");
+        };
+        let method = request
+            .method
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("expected request"))?;
+        if method == "handshake" {
+            let params = request.params.unwrap();
+            let manifest = plugin.describe();
+            let valid = serde_json::from_value::<HandshakeRequest>(params)
+                .ok()
+                .is_some_and(|request| {
+                    request.protocol_version == PROTOCOL_VERSION
+                        && semver::Version::parse(&request.host_version)
+                            .ok()
+                            .is_some_and(|v| {
+                                semver::VersionReq::parse(&manifest.host_version)
+                                    .is_ok_and(|r| r.matches(&v))
+                            })
+                });
+            ready = valid;
+            tx.send(response_frame(
+                Message {
+                    jsonrpc: "2.0".into(),
+                    id: Some(id),
+                    method: None,
+                    params: None,
+                    result: valid.then(|| json!(manifest)),
+                    error: (!valid).then(|| RpcError {
+                        code: -32001,
+                        message: "incompatible host".into(),
+                    }),
+                },
+                false,
+            )?)
+            .await?;
+            continue;
+        }
+        anyhow::ensure!(ready, "handshake required");
+        let permit = permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| anyhow::anyhow!("request limit exceeded"))?;
+        let plugin = plugin.clone();
+        let tx = tx.clone();
+        let triggers = triggers.clone();
+        let listeners = listeners.clone();
+        tasks.spawn(async move {
+            let _permit = permit;
+            let execution = request.method.as_deref() == Some("execute");
+            let params = request.params.unwrap();
+            let result: Result<Value> = async {
+                match request.method.as_deref().unwrap() {
+                    "start" => {
+                        let p: StartRequest = serde_json::from_value(params)?;
+                        anyhow::ensure!(!p.instance_id.is_empty(), "empty instanceId");
+                        let active = std::sync::Arc::new(tokio::sync::Mutex::new(true));
+                        let previous = listeners
+                            .lock()
+                            .unwrap()
+                            .insert(p.instance_id.clone(), active.clone());
+                        if let Some(previous) = previous {
+                            *previous.lock().await = false;
+                        }
+                        let emitter = TriggerEmitter {
+                            triggers,
+                            health: Some(HealthReporter {
+                                instance_id: p.instance_id.clone(),
+                                active: active.clone(),
+                                tx: tx.clone(),
+                            }),
+                        };
+                        let result = plugin
+                            .start_instance(&p.instance_id, p.config, emitter)
+                            .await;
+                        if result.is_err() {
+                            *active.lock().await = false;
+                        }
+                        result?;
+                        Ok(json!({}))
+                    }
+                    "stop" => {
+                        let p: StopRequest = serde_json::from_value(params)?;
+                        let active = listeners.lock().unwrap().remove(&p.instance_id);
+                        if let Some(active) = active {
+                            // Fence old reports before the stop response enters the same writer.
+                            *active.lock().await = false;
+                        }
+                        plugin.stop_instance(&p.instance_id).await?;
+                        Ok(json!({}))
+                    }
+                    "options" => {
+                        let p: OptionsRequest = serde_json::from_value(params)?;
+                        Ok(json!(
+                            plugin
+                                .resolve_options(&p.instance_id, &p.source, p.form_state)
+                                .await?
+                        ))
+                    }
+                    "execute" => {
+                        let request: ExecuteRequest = serde_json::from_value(params)?;
+                        let (log_tx, mut logs) = mpsc::channel(64);
+                        let notify = tx.clone();
+                        let execution_id = request.execution_id.clone();
+                        let logger = tokio::spawn(async move {
+                            while let Some(message) = logs.recv().await {
+                                let Ok(frame) = encode_message(&Message::request(
+                                    None,
+                                    "log",
+                                    json!({"executionId":execution_id,"message":message}),
+                                )) else {
+                                    continue;
+                                };
+                                if notify.send(frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                        });
+                        let result = plugin
+                            .execute(ExecuteContext {
+                                execution_id: request.execution_id,
+                                instance_id: request.instance_id,
+                                instance_config: request.instance_config,
+                                action_id: request.action_id,
+                                params: request.params,
+                                artifacts: request.artifacts,
+                                log_tx,
+                            })
+                            .await;
+                        logger.await?;
+                        Ok(json!(result?))
+                    }
+                    _ => anyhow::bail!("method not found"),
+                }
+            }
+            .await;
+            let (result, error) = match result {
+                Ok(value) => (Some(value), None),
+                Err(error) => (
+                    None,
+                    Some(RpcError {
+                        code: if execution && error.is::<UncertainExecution>() {
+                            -32002
+                        } else if error.to_string() == "method not found" {
+                            -32601
+                        } else if error.is::<serde_json::Error>() {
+                            -32602
+                        } else {
+                            -32000
+                        },
+                        message: error.to_string(),
+                    }),
+                ),
+            };
+            if let Ok(frame) = response_frame(
+                Message {
+                    jsonrpc: "2.0".into(),
+                    id: Some(id),
+                    method: None,
+                    params: None,
+                    result,
+                    error,
+                },
+                execution,
+            ) {
+                let _ = tx.send(frame).await;
+            }
+        });
+        while tasks.try_join_next().is_some() {}
+    }
+    tasks.abort_all();
+    forward.abort();
+    writer.abort();
+    Ok(())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
     pub id: String,
+    pub protocol_version: u32,
+    pub host_version: String,
     pub name: String,
     pub config_schema: Value,
     pub triggers: Vec<TriggerDef>,
@@ -50,12 +435,66 @@ pub struct TriggerEvent {
     pub payload: Value,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ListenerHealth {
+    Starting,
+    Healthy,
+    Degraded,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ListenerHealthNotification {
+    pub instance_id: String,
+    pub listener_health: ListenerHealth,
+}
+
 #[derive(Clone)]
-pub struct TriggerEmitter(pub mpsc::Sender<TriggerEvent>);
+struct HealthReporter {
+    instance_id: String,
+    active: std::sync::Arc<tokio::sync::Mutex<bool>>,
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct TriggerEmitter {
+    triggers: mpsc::Sender<TriggerEvent>,
+    health: Option<HealthReporter>,
+}
 
 impl TriggerEmitter {
+    pub fn new(tx: mpsc::Sender<TriggerEvent>) -> Self {
+        Self {
+            triggers: tx,
+            health: None,
+        }
+    }
+
+    pub async fn report_health(&self, instance_id: &str, health: ListenerHealth) -> Result<()> {
+        if let Some(reporter) = &self.health {
+            anyhow::ensure!(reporter.instance_id == instance_id, "foreign instanceId");
+            let active = reporter.active.lock().await;
+            if *active {
+                reporter
+                    .tx
+                    .send(encode_message(&Message::request(
+                        None,
+                        "listener_health",
+                        serde_json::to_value(ListenerHealthNotification {
+                            instance_id: instance_id.into(),
+                            listener_health: health,
+                        })?,
+                    ))?)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn emit(&self, event: TriggerEvent) -> Result<()> {
-        self.0.send(event).await?;
+        self.triggers.send(event).await?;
         Ok(())
     }
 }
@@ -68,6 +507,7 @@ pub struct ContextArtifact {
 }
 
 pub struct ExecuteContext {
+    pub execution_id: String,
     pub instance_id: String,
     pub instance_config: Value,
     pub action_id: String,
@@ -83,7 +523,7 @@ pub struct ExecuteOutput {
 }
 
 #[async_trait]
-pub trait RelayPlugin: Send + Sync {
+pub trait PluginHandler: Send + Sync {
     fn describe(&self) -> PluginManifest;
     async fn start_instance(
         &self,

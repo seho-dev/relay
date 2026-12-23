@@ -5,7 +5,8 @@ edition.workspace = true
 
 [dependencies]
 relay-sdk.workspace = true
-relay-plugin-demo = { path = "../../plugins/relay-plugin-demo" }
+semver = "1"
+libc = "0.2"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
