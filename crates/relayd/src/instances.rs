@@ -1,6 +1,6 @@
 use super::{model::Instance, Kernel};
 use anyhow::{anyhow, ensure, Result};
-use relay_sdk::SelectOption;
+use relay_sdk::{SelectOption, MAX_INSTANCE_TIMEOUT_SECONDS};
 use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -121,6 +121,12 @@ impl Kernel {
             .await
     }
     async fn save_instance_locked(&self, mut instance: Instance, create: bool) -> Result<Instance> {
+        ensure!(
+            instance
+                .timeout_seconds
+                .is_none_or(|seconds| (1..=MAX_INSTANCE_TIMEOUT_SECONDS).contains(&seconds)),
+            "timeoutSeconds must be between 1 and {MAX_INSTANCE_TIMEOUT_SECONDS}"
+        );
         if create && instance.id.is_empty() {
             instance.id = Uuid::new_v4().to_string();
         }
@@ -160,7 +166,11 @@ impl Kernel {
             }
             if instance.enabled {
                 plugin
-                    .start_instance(&instance.id, instance.config.clone())
+                    .start_instance(
+                        &instance.id,
+                        instance.config.clone(),
+                        instance.timeout_seconds,
+                    )
                     .await?;
             }
             anyhow::Ok(())
@@ -209,7 +219,7 @@ impl Kernel {
         let instance = self.instance_plain(id)?;
         ensure!(instance.enabled, "instance disabled");
         self.plugin(&instance.plugin_id)?
-            .resolve_options(id, source, state)
+            .resolve_options(id, source, state, instance.timeout_seconds)
             .await
     }
 }

@@ -51,6 +51,8 @@ pub struct Instance {
     pub name: String,
     pub config: Value,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

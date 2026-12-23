@@ -7,6 +7,8 @@ use tokio::sync::mpsc;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const QUEUE_CAPACITY: usize = 128;
+pub const DEFAULT_RPC_TIMEOUT_SECONDS: u64 = 120;
+pub const MAX_INSTANCE_TIMEOUT_SECONDS: u64 = 300;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RpcError {
@@ -49,6 +51,8 @@ pub struct HandshakeRequest {
 pub struct StartRequest {
     pub instance_id: String,
     pub config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -267,6 +271,12 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
                     "start" => {
                         let p: StartRequest = serde_json::from_value(params)?;
                         anyhow::ensure!(!p.instance_id.is_empty(), "empty instanceId");
+                        anyhow::ensure!(
+                            p.timeout_seconds.is_none_or(|seconds| (1
+                                ..=MAX_INSTANCE_TIMEOUT_SECONDS)
+                                .contains(&seconds)),
+                            "timeoutSeconds must be between 1 and {MAX_INSTANCE_TIMEOUT_SECONDS}"
+                        );
                         let active = std::sync::Arc::new(tokio::sync::Mutex::new(true));
                         let previous = listeners
                             .lock()
@@ -284,7 +294,12 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
                             }),
                         };
                         let result = plugin
-                            .start_instance(&p.instance_id, p.config, emitter)
+                            .start_instance_with_timeout(
+                                &p.instance_id,
+                                p.config,
+                                p.timeout_seconds,
+                                emitter,
+                            )
                             .await;
                         if result.is_err() {
                             *active.lock().await = false;
@@ -643,6 +658,16 @@ pub trait PluginHandler: Send + Sync {
         config: Value,
         emitter: TriggerEmitter,
     ) -> Result<()>;
+    /// Supplies an instance override for options and execution deadlines, not for startup.
+    async fn start_instance_with_timeout(
+        &self,
+        instance_id: &str,
+        config: Value,
+        _timeout_seconds: Option<u64>,
+        emitter: TriggerEmitter,
+    ) -> Result<()> {
+        self.start_instance(instance_id, config, emitter).await
+    }
     async fn stop_instance(&self, instance_id: &str) -> Result<()>;
     async fn resolve_options(
         &self,

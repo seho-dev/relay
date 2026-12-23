@@ -2,7 +2,8 @@ use crate::model::{PluginState, PluginStatus};
 use anyhow::{anyhow, ensure, Context, Result};
 use relay_sdk::{
     ExecuteContext, ExecuteOutput, ExecuteRequest, ListenerHealth, ListenerHealthNotification,
-    Message, PluginManifest, SelectOption, TriggerEvent, PROTOCOL_VERSION, QUEUE_CAPACITY,
+    Message, PluginManifest, SelectOption, StartRequest, TriggerEvent, DEFAULT_RPC_TIMEOUT_SECONDS,
+    PROTOCOL_VERSION, QUEUE_CAPACITY,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,6 +17,13 @@ use std::{
     time::Duration,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+
+fn rpc_timeout(method: &str, timeout_seconds: Option<u64>) -> Duration {
+    Duration::from_secs(match method {
+        "options" | "execute" => timeout_seconds.unwrap_or(DEFAULT_RPC_TIMEOUT_SECONDS),
+        _ => DEFAULT_RPC_TIMEOUT_SECONDS,
+    })
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -474,6 +482,7 @@ impl PluginClient {
                     "handshake",
                     json!({"protocolVersion":PROTOCOL_VERSION,"hostVersion":env!("CARGO_PKG_VERSION")}),
                     false,
+                    None,
                 )
                 .await?;
             let manifest: PluginManifest = serde_json::from_value(value)?;
@@ -497,7 +506,13 @@ impl PluginClient {
         client.manifest = manifest;
         Ok(client)
     }
-    async fn call(&self, method: &str, params: Value, execution: bool) -> Result<Value> {
+    async fn call(
+        &self,
+        method: &str,
+        params: Value,
+        execution: bool,
+        timeout_seconds: Option<u64>,
+    ) -> Result<Value> {
         let id = self.sequence.fetch_add(1, Ordering::Relaxed);
         let frame = relay_sdk::encode_message(&Message::request(Some(id), method, params))?;
         let (tx, rx) = oneshot::channel();
@@ -515,7 +530,7 @@ impl PluginClient {
             anyhow::bail!("plugin unavailable or queue full");
         }
         // Once queued, an action may have reached the child. Never replay it.
-        let result = tokio::time::timeout(Duration::from_secs(5), rx).await;
+        let result = tokio::time::timeout(rpc_timeout(method, timeout_seconds), rx).await;
         if result.is_err() && matches!(method, "start" | "stop") {
             let _ = self.invalidate.send(Some(format!(
                 "lifecycle {method} timed out; plugin invalidated"
@@ -532,7 +547,12 @@ impl PluginClient {
             ),
         }
     }
-    pub async fn start_instance(&self, id: &str, config: Value) -> Result<()> {
+    pub async fn start_instance(
+        &self,
+        id: &str,
+        config: Value,
+        timeout_seconds: Option<u64>,
+    ) -> Result<()> {
         self.instances.lock().unwrap().insert(
             id.into(),
             InstanceRuntime {
@@ -541,7 +561,16 @@ impl PluginClient {
             },
         );
         let result = self
-            .call("start", json!({"instanceId":id,"config":config}), false)
+            .call(
+                "start",
+                json!(StartRequest {
+                    instance_id: id.into(),
+                    config,
+                    timeout_seconds,
+                }),
+                false,
+                None,
+            )
             .await;
         if result.is_err() {
             self.instances
@@ -556,7 +585,9 @@ impl PluginClient {
         if let Some(instance) = self.instances.lock().unwrap().get_mut(id) {
             *instance = InstanceRuntime::default();
         }
-        let result = self.call("stop", json!({"instanceId":id}), false).await;
+        let result = self
+            .call("stop", json!({"instanceId":id}), false, None)
+            .await;
         if result.is_err() {
             let _ = self
                 .invalidate
@@ -571,17 +602,23 @@ impl PluginClient {
         id: &str,
         source: &str,
         state: Value,
+        timeout_seconds: Option<u64>,
     ) -> Result<Vec<SelectOption>> {
         Ok(serde_json::from_value(
             self.call(
                 "options",
                 json!({"instanceId":id,"source":source,"formState":state}),
                 false,
+                timeout_seconds,
             )
             .await?,
         )?)
     }
-    pub async fn execute(&self, ctx: ExecuteContext) -> Result<ExecuteOutput> {
+    pub async fn execute(
+        &self,
+        ctx: ExecuteContext,
+        timeout_seconds: Option<u64>,
+    ) -> Result<ExecuteOutput> {
         let execution_id = ctx.execution_id;
         self.logs
             .lock()
@@ -603,6 +640,7 @@ impl PluginClient {
                     artifacts: ctx.artifacts
                 }),
                 true,
+                timeout_seconds,
             )
             .await;
         self.logs.lock().unwrap().remove(&execution_id);

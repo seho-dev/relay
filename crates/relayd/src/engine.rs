@@ -163,15 +163,18 @@ impl Kernel {
                 .and_then(|s| s.execution_id.clone())
                 .context("missing step execution")?
         };
-        let future = plugin.execute(ExecuteContext {
-            execution_id,
-            instance_id: instance_id.into(),
-            instance_config: instance.config,
-            action_id: action_id.into(),
-            params,
-            artifacts: run.artifacts.clone(),
-            log_tx,
-        });
+        let future = plugin.execute(
+            ExecuteContext {
+                execution_id,
+                instance_id: instance_id.into(),
+                instance_config: instance.config,
+                action_id: action_id.into(),
+                params,
+                artifacts: run.artifacts.clone(),
+                log_tx,
+            },
+            instance.timeout_seconds,
+        );
         tokio::pin!(future);
         let result;
         loop {

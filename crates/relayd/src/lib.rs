@@ -72,7 +72,7 @@ impl Kernel {
                     let instance = kernel.instance_plain(&instance.id)?;
                     kernel
                         .plugin(&instance.plugin_id)?
-                        .start_instance(&instance.id, instance.config)
+                        .start_instance(&instance.id, instance.config, instance.timeout_seconds)
                         .await
                 }
                 .await;
