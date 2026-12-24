@@ -172,7 +172,7 @@ Each plugin lives in its own immediate subdirectory of `RELAY_PLUGIN_DIR` and co
 
 - Host calls default to a 120 second timeout. The `options` and `execute` calls of an instance use its `timeoutSeconds`, an integer from 1 to 300, when it is set. `handshake`, `start`, and `stop` always keep the 120 second default. A host `execute` timeout does not cancel work already running in the child.
 - The host bounds the outgoing, pending, and trigger queues at 128 and the execution log queues at 64. The SDK bounds its writer and trigger queues and its concurrent handlers at 128.
-- A queue overflow fails the affected call or terminates the offending process instead of allocating without bound.
+- A queue overflow fails the affected call or terminates the offending process instead of allocating without bound. The host execution log queue is the exception: a full queue drops that log entry and reports it on stderr at most once per execution, a closed queue drops it silently, and the plugin keeps running.
 - A start or stop timeout, an unconfirmed stop, EOF, child exit, write failure, or protocol failure fails every pending call. Actions are never replayed.
 - The host never restarts a plugin process, and there is no URL installation, build, or update service. A future installer only has to create the descriptor directory format.
 

@@ -30,6 +30,7 @@ These are the implementation rules behind the [framing contract](wire-protocol.m
 - Every other method requires a successful handshake first.
 - Outgoing frames pass through one writer task, so a handler can never interleave bytes with another handler.
 - Trigger events become `trigger` notifications; execute log lines become `log` notifications keyed by the execution id.
+- After an `execute` handler returns, the runtime closes the log channel and forwards buffered logs that fit the frame limit before the execute response. A background task holding a clone of `log_tx` does not keep the channel open.
 
 ## Error codes
 
@@ -51,7 +52,7 @@ The codes are part of the published contract and are listed in [wire-protocol.md
 - `report_health` rejects a different instance id and drops reports from a generation deactivated by stop, replacement, or a failed start.
 - `emit` sends a trigger using the instance id supplied by the handler. The host ignores notifications for known stopped instances and rejects foreign instance IDs.
 
-`ExecuteContext` carries the execution and instance IDs, instance configuration, action ID, parameters, artifacts, and `log_tx`. Return `ExecuteOutput` with `output` and an `artifacts` list, which may be empty. A `ContextArtifact` serializes its kind as `type`. Return `UncertainExecution` for an action whose outcome cannot be confirmed, not for a definitive error.
+`ExecuteContext` carries the execution and instance IDs, instance configuration, action ID, parameters, artifacts, and `log_tx`. Send log lines on `log_tx` before the handler returns. Return `ExecuteOutput` with `output` and an `artifacts` list, which may be empty. A `ContextArtifact` serializes its kind as `type`. Return `UncertainExecution` for an action whose outcome cannot be confirmed, not for a definitive error.
 
 ## Change boundaries
 

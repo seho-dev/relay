@@ -14,6 +14,13 @@ use std::{
     sync::Mutex,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum SecretOperation {
+    Encrypt,
+    Decrypt,
+    Redact,
+}
+
 pub struct Store {
     db: Mutex<Connection>,
     cipher: Aes256Gcm,
@@ -85,14 +92,19 @@ impl Store {
         Ok(())
     }
 
-    pub fn secrets(&self, schema: &Value, value: &mut Value, operation: &str) -> Result<()> {
+    pub(crate) fn secrets(
+        &self,
+        schema: &Value,
+        value: &mut Value,
+        operation: SecretOperation,
+    ) -> Result<()> {
         if schema["x-widget"] == "secret" {
             if value.is_null() {
                 return Ok(());
             }
             match operation {
-                "redact" => *value = Value::Null,
-                "encrypt" => {
+                SecretOperation::Redact => *value = Value::Null,
+                SecretOperation::Encrypt => {
                     let mut nonce = [0u8; 12];
                     OsRng.fill_bytes(&mut nonce);
                     let bytes = self
@@ -104,7 +116,7 @@ impl Store {
                         .map_err(|_| anyhow!("encryption failed"))?;
                     *value = serde_json::json!({"$encrypted":STANDARD.encode([nonce.as_slice(), &bytes].concat())});
                 }
-                "decrypt" => {
+                SecretOperation::Decrypt => {
                     let bytes = STANDARD.decode(
                         value["$encrypted"]
                             .as_str()
@@ -117,7 +129,6 @@ impl Store {
                         .map_err(|_| anyhow!("decryption failed"))?;
                     *value = serde_json::from_slice(&plain)?;
                 }
-                _ => unreachable!(),
             }
         } else if let Some(object) = value.as_object_mut() {
             if let Some(properties) = schema["properties"].as_object() {

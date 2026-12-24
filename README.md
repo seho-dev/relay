@@ -11,6 +11,10 @@ RELAY_PLUGIN_DIR="$PWD/plugins" cargo run -p relayd
 
 Default address: `http://127.0.0.1:3000`.
 
+## Rust checks
+
+To enable the optional formatting hook for a trusted clone, run `git config --local core.hooksPath .githooks`. The hook checks the working tree without modifying files or staging. See [AGENTS.md](AGENTS.md#verification-and-agents) for the workspace checks to run locally.
+
 ## How Relay compares
 
 | Dimension | Relay | Zapier | Make | n8n |

@@ -1,11 +1,98 @@
 {
-  "name": "relay",
-  "id": "com.example.relay",
-  "version": "1.0.0",
+  "name": "Relay",
+  "id": "dev.relay.desktop",
+  "version": "0.1.0",
   "build": 1,
+  "theme": {
+    "cssVars": {
+      "theme": {
+        "radius": "0.5rem"
+      },
+      "light": {
+        "background": "#ffffff",
+        "foreground": "#09090b",
+        "card": "#ffffff",
+        "card-foreground": "#09090b",
+        "popover": "#ffffff",
+        "popover-foreground": "#09090b",
+        "sidebar": "#fafafa",
+        "sidebar-foreground": "#27272a",
+        "sidebar-border": "#e4e4e7",
+        "sidebar-accent": "#f4f4f5",
+        "sidebar-accent-foreground": "#09090b",
+        "sidebar-primary": "#4f46e5",
+        "sidebar-primary-foreground": "#ffffff",
+        "sidebar-ring": "#4f46e5",
+        "muted": "#f4f4f5",
+        "muted-foreground": "#71717a",
+        "accent": "#f4f4f5",
+        "accent-foreground": "#18181b",
+        "secondary": "#f4f4f5",
+        "secondary-foreground": "#18181b",
+        "primary": "#4f46e5",
+        "primary-foreground": "#ffffff",
+        "border": "#e4e4e7",
+        "input": "#e4e4e7",
+        "ring": "#4f46e5",
+        "destructive": "#dc2626",
+        "destructive-foreground": "#ffffff",
+        "destructive-muted": "#fef2f2",
+        "success": "#16a34a",
+        "success-foreground": "#ffffff",
+        "success-muted": "#f0fdf4",
+        "warning": "#d97706",
+        "warning-foreground": "#ffffff",
+        "warning-muted": "#fffbeb",
+        "info": "#2563eb",
+        "info-foreground": "#ffffff",
+        "info-muted": "#eff6ff"
+      },
+      "dark": {
+        "background": "#09090b",
+        "foreground": "#fafafa",
+        "card": "#111114",
+        "card-foreground": "#fafafa",
+        "popover": "#141417",
+        "popover-foreground": "#fafafa",
+        "sidebar": "#0c0c0f",
+        "sidebar-foreground": "#d4d4d8",
+        "sidebar-border": "#27272a",
+        "sidebar-accent": "#1f1f23",
+        "sidebar-accent-foreground": "#fafafa",
+        "sidebar-primary": "#6366f1",
+        "sidebar-primary-foreground": "#ffffff",
+        "sidebar-ring": "#6366f1",
+        "muted": "#1c1c21",
+        "muted-foreground": "#a1a1aa",
+        "accent": "#1f1f24",
+        "accent-foreground": "#fafafa",
+        "secondary": "#1f1f24",
+        "secondary-foreground": "#fafafa",
+        "primary": "#6366f1",
+        "primary-foreground": "#ffffff",
+        "border": "#27272a",
+        "input": "#27272a",
+        "ring": "#6366f1",
+        "destructive": "#ef4444",
+        "destructive-foreground": "#ffffff",
+        "destructive-muted": "#2c1215",
+        "success": "#22c55e",
+        "success-foreground": "#052e16",
+        "success-muted": "#0e2618",
+        "warning": "#f59e0b",
+        "warning-foreground": "#1c1917",
+        "warning-muted": "#2b200e",
+        "info": "#60a5fa",
+        "info-foreground": "#0c1929",
+        "info-muted": "#132036"
+      }
+    }
+  },
   "dependencies": {
-    "relay-native": {
-      "path": "ext/relay-native"
+    "nsh-shadcn": {
+      "github": "caoxing9/nsh-shadcn",
+      "tag": "v0.1.0",
+      "version": "^0.1.0"
     }
   }
 }

@@ -117,6 +117,16 @@ impl PluginHandler for Fixture {
         if ctx.params["hang"] == true {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
+        if ctx.params["holdLog"] == true {
+            ctx.log_tx.send("fixture held log".into()).await?;
+            // Keep a sender alive past the handler on purpose: the host must
+            // not wait for the log channel to close before it gets the reply.
+            let held = ctx.log_tx.clone();
+            tokio::spawn(async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            });
+        }
         if let Some(delay) = ctx.params["delayMs"].as_u64() {
             ctx.log_tx.send("fixture delayed execute".into()).await?;
             tokio::time::sleep(Duration::from_millis(delay)).await;

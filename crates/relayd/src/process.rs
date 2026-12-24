@@ -157,6 +157,45 @@ mod call_tests {
         assert!(client.pending.lock().unwrap().is_empty());
     }
     #[test]
+    fn a_full_execution_log_queue_drops_the_log_instead_of_failing() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let logs = Logs::default();
+        logs.lock().unwrap().insert(
+            "exec".into(),
+            LogSender {
+                tx,
+                overflow_reported: false,
+            },
+        );
+        let send = |logs: &Logs, execution: &str, message: &str| {
+            forward_log(
+                logs,
+                json!({"executionId":execution,"message":message}),
+                "demo",
+            )
+        };
+        // The first log fills the queue, the next one is dropped instead of
+        // failing the plugin.
+        send(&logs, "exec", "first").unwrap();
+        send(&logs, "exec", "second").unwrap();
+        assert!(logs.lock().unwrap()["exec"].overflow_reported);
+        assert_eq!(rx.try_recv().unwrap(), "first");
+        // The freed slot takes the next log again.
+        send(&logs, "exec", "third").unwrap();
+        assert_eq!(rx.try_recv().unwrap(), "third");
+        // A closed channel is not an error either.
+        let (closed, receiver) = mpsc::channel(1);
+        drop(receiver);
+        logs.lock().unwrap().insert(
+            "closed".into(),
+            LogSender {
+                tx: closed,
+                overflow_reported: false,
+            },
+        );
+        send(&logs, "closed", "dropped").unwrap();
+    }
+    #[test]
     fn child_environment_is_allowlisted() {
         let mut command = tokio::process::Command::new("unused");
         command.env("RELAY_HOST_TOKEN", "must-not-leak");
@@ -210,8 +249,39 @@ impl Drop for PendingCall {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
+
+struct LogSender {
+    tx: mpsc::Sender<String>,
+    overflow_reported: bool,
+}
+type Logs = Mutex<HashMap<String, LogSender>>;
+
+fn forward_log(logs: &Logs, params: Value, plugin_id: &str) -> Result<()> {
+    let execution = params["executionId"]
+        .as_str()
+        .context("missing executionId")?;
+    let mut logs = logs.lock().unwrap();
+    if let Some(log) = logs.get_mut(execution) {
+        let message = params["message"].as_str().context("invalid log")?;
+        if matches!(
+            log.tx.try_send(message.into()),
+            Err(mpsc::error::TrySendError::Full(_))
+        ) && !log.overflow_reported
+        {
+            log.overflow_reported = true;
+            drop(logs);
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "plugin {plugin_id}: execution log queue full; dropping logs"
+            );
+        }
+    }
+    Ok(())
+}
+
 struct ExecutionLogs {
-    logs: Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>,
+    logs: Arc<Logs>,
     id: String,
 }
 impl Drop for ExecutionLogs {
@@ -232,7 +302,7 @@ pub struct PluginClient {
     pub manifest: PluginManifest,
     tx: mpsc::Sender<Vec<u8>>,
     pending: Pending,
-    logs: Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>,
+    logs: Arc<Logs>,
     sequence: AtomicU64,
     status: watch::Receiver<PluginState>,
     shutdown: watch::Sender<bool>,
@@ -270,6 +340,8 @@ impl PluginClient {
         let _ = self.shutdown.send(true);
         #[cfg(unix)]
         if let Some(pid) = self.pid.filter(|_| self.status() == PluginStatus::Ready) {
+            // SAFETY: The PID came from child.id(); process_group(0) used it as the
+            // group ID. kill accepts a negative group ID and the valid SIGKILL signal.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
@@ -338,11 +410,19 @@ impl PluginClient {
             )
         })?;
         let pid = child.id().context("missing child pid")?;
-        let mut stdin = child.stdin.take().unwrap();
-        let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut stdin = child
+            .stdin
+            .take()
+            .expect("plugin stdin was configured as piped");
+        let mut stdout = tokio::io::BufReader::new(
+            child
+                .stdout
+                .take()
+                .expect("plugin stdout was configured as piped"),
+        );
         let (tx, mut rx) = mpsc::channel::<Vec<u8>>(QUEUE_CAPACITY);
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-        let logs = Arc::new(Mutex::new(HashMap::<String, mpsc::Sender<String>>::new()));
+        let logs = Arc::new(Logs::default());
         let (status_tx, status) = watch::channel(PluginState {
             plugin_id: descriptor.id.clone(),
             status: PluginStatus::Ready,
@@ -401,17 +481,7 @@ impl PluginClient {
                                     data: json!({"listenerHealth": report.listener_health}),
                                 });
                             }
-                            "log" => {
-                                let execution = params["executionId"]
-                                    .as_str()
-                                    .context("missing executionId")?;
-                                if let Some(tx) = logs_task.lock().unwrap().get(execution) {
-                                    tx.try_send(
-                                        params["message"].as_str().context("invalid log")?.into(),
-                                    )
-                                    .map_err(|_| anyhow!("log queue overflow"))?;
-                                }
-                            }
+                            "log" => forward_log(&logs_task, params, &plugin_id)?,
                             _ => anyhow::bail!("unknown notification"),
                         }
                     } else if let Some(tx) =
@@ -436,6 +506,8 @@ impl PluginClient {
             };
             let error = tokio::select! { result=read=>format!("{result:?}"),result=write=>format!("{result:?}"),result=child.wait()=>format!("plugin exited: {result:?}"),_=shutdown_rx.changed()=>"plugin shutdown".into(),_=invalidate_rx.changed()=>invalidate_rx.borrow().clone().unwrap_or_else(||"plugin invalidated".into()) };
             #[cfg(unix)]
+            // SAFETY: The PID came from child.id(); process_group(0) used it as the
+            // group ID. kill accepts a negative group ID and the valid SIGKILL signal.
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
@@ -633,10 +705,13 @@ impl PluginClient {
         timeout_seconds: Option<u64>,
     ) -> Result<ExecuteOutput> {
         let execution_id = ctx.execution_id;
-        self.logs
-            .lock()
-            .unwrap()
-            .insert(execution_id.clone(), ctx.log_tx);
+        self.logs.lock().unwrap().insert(
+            execution_id.clone(),
+            LogSender {
+                tx: ctx.log_tx,
+                overflow_reported: false,
+            },
+        );
         let _cleanup = ExecutionLogs {
             logs: self.logs.clone(),
             id: execution_id.clone(),

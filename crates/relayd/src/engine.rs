@@ -20,19 +20,6 @@ fn log_fits(logs: &[String], log: &str) -> bool {
         && logs.iter().map(String::len).sum::<usize>() + log.len() <= MAX_RUN_LOG_BYTES
 }
 
-#[cfg(test)]
-mod log_tests {
-    use super::*;
-    #[test]
-    fn accumulated_logs_have_count_and_byte_limits() {
-        assert!(log_fits(&[], "hello"));
-        assert!(!log_fits(&vec![String::new(); MAX_RUN_LOGS], ""));
-        assert!(!log_fits(&["x".repeat(MAX_RUN_LOG_BYTES)], "x"));
-        assert!(!log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES + 1)));
-        assert!(log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES)));
-    }
-}
-
 impl Kernel {
     pub fn runs(&self) -> Result<Vec<Run>> {
         self.store.list("runs")
@@ -96,7 +83,9 @@ impl Kernel {
                     t.instance_id == event.instance_id && t.trigger_id == event.trigger_id
                 })
             {
-                self.start_run(&workflow.id, event.payload.clone()).await?;
+                if let Err(error) = self.start_run(&workflow.id, event.payload.clone()).await {
+                    eprintln!("workflow {}: {error:#}", workflow.id);
+                }
             }
         }
         Ok(())
@@ -269,7 +258,10 @@ impl Kernel {
             approve_current = false;
             run.status = RunStatus::Running;
             self.persist(run)?;
-            let params = run.resolved_config.clone().unwrap();
+            let params = run
+                .resolved_config
+                .clone()
+                .expect("step config should be resolved before execution");
             run.steps.push(StepResult {
                 execution_id: Some(Uuid::new_v4().to_string()),
                 id: step.id.clone(),
@@ -406,8 +398,15 @@ impl Kernel {
             }
             Err(e) => (None, Some(e.to_string())),
         };
-        let execution_id = run.quick_actions.last().unwrap().execution_id.clone();
-        *run.quick_actions.last_mut().unwrap() = QuickActionRecord {
+        let execution_id = run
+            .quick_actions
+            .last()
+            .expect("quick action record should have been appended before execution")
+            .execution_id
+            .clone();
+        *run.quick_actions
+            .last_mut()
+            .expect("quick action record should survive execution") = QuickActionRecord {
             execution_id,
             status,
             instance_id: instance_id.into(),
@@ -418,5 +417,18 @@ impl Kernel {
         };
         self.persist(&run)?;
         Ok(run)
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    #[test]
+    fn accumulated_logs_have_count_and_byte_limits() {
+        assert!(log_fits(&[], "hello"));
+        assert!(!log_fits(&vec![String::new(); MAX_RUN_LOGS], ""));
+        assert!(!log_fits(&["x".repeat(MAX_RUN_LOG_BYTES)], "x"));
+        assert!(!log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES + 1)));
+        assert!(log_fits(&[], &"x".repeat(MAX_RUN_LOG_BYTES)));
     }
 }

@@ -2,10 +2,12 @@
   "version": 2,
   "packages": [
     {
-      "name": "relay-native",
+      "name": "nsh-shadcn",
       "version": "0.1.0",
-      "path": "ext/relay-native",
-      "module": "relay-native"
+      "source": "git+https://github.com/caoxing9/nsh-shadcn?tag=v0.1.0",
+      "commit": "f94e282174a243f59a80fe9081040044e105b8aa",
+      "dir": "github.com/caoxing9/nsh-shadcn/0.1.0",
+      "module": "nsh-shadcn"
     }
   ]
 }

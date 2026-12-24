@@ -1,4 +1,4 @@
-use super::{model::Instance, Kernel};
+use super::{model::Instance, store::SecretOperation, Kernel};
 use anyhow::{anyhow, ensure, Result};
 use relay_sdk::{SelectOption, MAX_INSTANCE_TIMEOUT_SECONDS};
 use serde_json::Value;
@@ -92,7 +92,7 @@ impl Kernel {
         self.store.secrets(
             &self.schema(&instance.plugin_id)?,
             &mut instance.config,
-            "decrypt",
+            SecretOperation::Decrypt,
         )?;
         Ok(instance)
     }
@@ -102,7 +102,7 @@ impl Kernel {
             self.store.secrets(
                 &self.schema(&instance.plugin_id)?,
                 &mut instance.config,
-                "redact",
+                SecretOperation::Redact,
             )?;
         }
         Ok(instances)
@@ -158,7 +158,8 @@ impl Kernel {
             .map_err(|_| anyhow!("invalid instance configuration"))?;
         let plugin = self.plugin(&instance.plugin_id)?;
         let mut stored = instance.clone();
-        self.store.secrets(&schema, &mut stored.config, "encrypt")?;
+        self.store
+            .secrets(&schema, &mut stored.config, SecretOperation::Encrypt)?;
         self.store.put("plugin_instances", &instance.id, &stored)?;
         let result = async {
             if old.as_ref().is_some_and(|i| i.enabled) {
@@ -181,7 +182,7 @@ impl Kernel {
             eprintln!("instance {}: {error:#}", instance.id);
         }
         self.store
-            .secrets(&schema, &mut instance.config, "redact")?;
+            .secrets(&schema, &mut instance.config, SecretOperation::Redact)?;
         Ok(instance)
     }
     pub async fn delete_instance(self: &Arc<Self>, id: &str) -> Result<()> {

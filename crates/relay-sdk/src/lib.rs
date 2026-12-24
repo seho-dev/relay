@@ -328,10 +328,45 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
                     "execute" => {
                         let request: ExecuteRequest = serde_json::from_value(params)?;
                         let (log_tx, mut logs) = mpsc::channel(64);
-                        let notify = tx.clone();
+                        let (done, mut finished) = tokio::sync::oneshot::channel();
+                        let notify = &tx;
                         let execution_id = request.execution_id.clone();
-                        let logger = tokio::spawn(async move {
-                            while let Some(message) = logs.recv().await {
+                        let action = async {
+                            let result = plugin
+                                .execute(ExecuteContext {
+                                    execution_id: request.execution_id,
+                                    instance_id: request.instance_id,
+                                    instance_config: request.instance_config,
+                                    action_id: request.action_id,
+                                    params: request.params,
+                                    artifacts: request.artifacts,
+                                    log_tx,
+                                })
+                                .await;
+                            let _ = done.send(());
+                            result
+                        };
+                        let forward = async move {
+                            let mut draining = false;
+                            loop {
+                                let message = if draining {
+                                    // A reserved permit can keep recv pending after close.
+                                    logs.try_recv().ok()
+                                } else {
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut finished => {
+                                            logs.close();
+                                            draining = true;
+                                            continue;
+                                        }
+                                        () = notify.closed() => None,
+                                        message = logs.recv() => message,
+                                    }
+                                };
+                                let Some(message) = message else {
+                                    break;
+                                };
                                 let Ok(frame) = encode_message(&Message::request(
                                     None,
                                     "log",
@@ -339,23 +374,25 @@ pub async fn serve<P: PluginHandler + 'static>(plugin: std::sync::Arc<P>) -> Res
                                 )) else {
                                     continue;
                                 };
-                                if notify.send(frame).await.is_err() {
+                                // Close on completion even if the writer is backpressured.
+                                let send = notify.send(frame);
+                                tokio::pin!(send);
+                                let sent = tokio::select! {
+                                    biased;
+                                    _ = &mut finished, if !draining => {
+                                        logs.close();
+                                        draining = true;
+                                        send.await
+                                    }
+                                    sent = &mut send => sent,
+                                };
+                                if sent.is_err() {
                                     break;
                                 }
                             }
-                        });
-                        let result = plugin
-                            .execute(ExecuteContext {
-                                execution_id: request.execution_id,
-                                instance_id: request.instance_id,
-                                instance_config: request.instance_config,
-                                action_id: request.action_id,
-                                params: request.params,
-                                artifacts: request.artifacts,
-                                log_tx,
-                            })
-                            .await;
-                        logger.await?;
+                            drop(logs);
+                        };
+                        let (result, ()) = tokio::join!(biased; action, forward);
                         Ok(json!(result?))
                     }
                     _ => anyhow::bail!("method not found"),

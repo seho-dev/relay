@@ -4,6 +4,8 @@ Scope: what the kernel persists about runs, how status is decided, and how inter
 
 ## Storage
 
+The database is `<RELAY_DATA_DIR>/relay.sqlite`. The default data directory is `relay-data`, relative to the host working directory.
+
 Three SQLite tables, each holding one JSON document per row:
 
 | Table | Key | Content |
@@ -12,7 +14,7 @@ Three SQLite tables, each holding one JSON document per row:
 | `workflows` | workflow id | trigger, linear steps, per-step `executionMode` |
 | `runs` | run id | workflow snapshot, trigger payload, step and quick-action records, artifacts, logs, manual draft |
 
-A run document is rewritten as a whole on every transition. There is no per-step table, and no plugin process state is persisted.
+A run document is rewritten as a whole on every transition, and every accepted log entry rewrites it again. There is no per-step table, and no plugin process state is persisted.
 
 ## Status values
 
@@ -71,9 +73,12 @@ Nothing is re-dispatched, so reopening never resumes an in-flight action.
 
 ## Logs
 
-- Plugin log lines arrive as notifications keyed by execution id and are appended to the run document.
+- Plugin log lines arrive as notifications keyed by execution id and are appended to the `logs` array of the run document, in the `runs` row of `<RELAY_DATA_DIR>/relay.sqlite`.
 - A run keeps at most 1024 log entries and 256 KiB of log text. An entry that would exceed either limit is dropped before persistence and before the WebSocket event is published.
+- The host queues log entries per execution in a queue of 64. A full queue drops that entry and writes at most one diagnostic to stderr for that execution. A closed queue drops the entry silently. The plugin keeps running and the dispatched action is unaffected.
+- A missing or non-string execution id is a protocol error. Logs for untracked execution ids are ignored; a tracked execution must include a string message.
 - A log persistence failure is printed to stderr and does not cancel the action that was already dispatched.
+- Diagnostics stay on stderr. Relay does not persist them, so keeping them is the job of whoever starts the host.
 
 ## Artifacts
 

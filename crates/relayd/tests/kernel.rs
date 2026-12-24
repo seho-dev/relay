@@ -512,6 +512,59 @@ async fn real_trigger_and_quick_action_requirement() {
         .contains("artifact"));
 }
 
+/// A subscriber that cannot be persisted must not stop the other subscribers
+/// of the same trigger.
+#[tokio::test]
+async fn a_failing_subscriber_does_not_stop_the_other_subscribers() {
+    let (directory, kernel, _) = setup().await;
+    // Two subscribers of the same trigger, saved in dispatch order.
+    kernel
+        .save_workflow(burst_workflow("first", "b", "b"), true)
+        .unwrap();
+    kernel
+        .save_workflow(burst_workflow("second", "b", "b"), true)
+        .unwrap();
+    // The emit workflow triggers both of them.
+    let mut emit = plain_workflow("emit", "b");
+    emit.steps[0].params = json!({"triggerPayload":{"text":"ping","count":1}});
+    kernel.save_workflow(emit, true).unwrap();
+    // The first subscriber cannot be persisted.
+    let db = rusqlite::Connection::open(directory.path().join("relay.sqlite")).unwrap();
+    db.execute_batch(
+        r#"
+        CREATE TRIGGER reject_first_subscriber BEFORE INSERT ON runs
+        WHEN json_extract(NEW.data,'$.workflow.id') = 'first'
+        BEGIN
+          SELECT RAISE(ABORT,'injected subscriber failure');
+        END;
+        "#,
+    )
+    .unwrap();
+    let mut events = kernel.events.subscribe();
+    kernel.start_run("emit", json!({})).await.unwrap();
+    // The second subscriber still runs to the end.
+    let id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let event = events.recv().await.unwrap();
+            if event.kind == EventKind::State && event.data["status"] == "completed" {
+                let run = kernel.run(event.run_id.as_ref().unwrap()).unwrap();
+                if run.workflow.id == "second" {
+                    break run.id;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the second subscriber never completed");
+    let run = kernel.run(&id).unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.steps[0].output["params"]["text"], "from burst");
+    // The rejected subscriber never got a run.
+    let runs = kernel.runs().unwrap();
+    assert!(runs.iter().all(|run| run.workflow.id != "first"));
+    assert_eq!(runs.len(), 2);
+}
+
 #[tokio::test]
 async fn timer_trigger_and_concurrent_approval() {
     let (_directory, kernel, _) = setup().await;
@@ -1650,6 +1703,34 @@ async fn aborted_run_caller_does_not_cancel_the_running_action() {
     let run = wait_terminal_run(&kernel, &run.id).await;
     assert_eq!(run.status, RunStatus::Completed);
     assert_eq!(run.steps[0].output["params"]["text"], "delayed");
+}
+
+/// A plugin that keeps the log sender alive after the action returned must not
+/// hold back the reply: the host waits for that reply.
+#[tokio::test]
+async fn retained_log_sender_does_not_block_the_execute_reply() {
+    let (_directory, kernel, _) = setup().await;
+    let mut flow = plain_workflow("held", "a");
+    flow.steps[0].params = json!({"text":"held","holdLog":true});
+    kernel.save_workflow(flow, true).unwrap();
+    // The retained sender used to keep the reply back until the 120s RPC
+    // timeout, so the action has to answer well inside that.
+    let run = tokio::time::timeout(Duration::from_secs(10), kernel.start_run("held", json!({})))
+        .await
+        .expect("the action did not answer inside the short timeout")
+        .unwrap();
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_eq!(run.steps[0].output["params"]["text"], "held");
+    // The log the fixture sent before it returned is still readable.
+    let run = wait_run_with_log(&kernel, "fixture held log").await;
+    assert_eq!(run.status, RunStatus::Completed);
+    // The host never had to isolate the plugin.
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    // The fixture is shut down even though it still holds the sender.
+    kernel.shutdown().await;
+    let state = &kernel.plugin_states()[0];
+    assert_eq!(state.status, PluginStatus::Stopped);
+    assert!(state.last_error.is_none());
 }
 
 #[tokio::test]
