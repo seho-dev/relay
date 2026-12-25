@@ -106,13 +106,30 @@ const acpConfigSchema: JsonSchema = {
       title: "Tool",
       enum: ["claude-code", "codex", "opencode"],
     },
+    path: { type: "string", title: "PATH", minLength: 1 },
+  },
+  required: ["tool", "path"],
+};
+
+const acpPromptActionSchema: JsonSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    prompt: { type: "string", title: "Prompt", minLength: 1 },
     workspaceDir: {
       type: "string",
       title: "Workspace directory",
       minLength: 1,
     },
+    model: {
+      type: "string",
+      title: "Model",
+      "x-widget": "select",
+      "x-options-source": "models",
+      "x-depends-on": ["workspaceDir"],
+    },
   },
-  required: ["tool"],
+  required: ["prompt"],
 };
 
 const demoConsumeSchema: JsonSchema = {
@@ -219,12 +236,27 @@ test("handles Mattermost oneOf conditionals and strips forbidden keys", () => {
   });
 });
 
+test("requires PATH in ACP instance config and preserves its value", () => {
+  const config = { tool: "opencode", path: "/opt/tool bin:/usr/bin" };
+  expect(
+    validateFormValues(acpConfigSchema, { tool: config.tool }).path,
+  ).toBeDefined();
+  expect(validateFormValues(acpConfigSchema, config)).toEqual({});
+  expect(buildSubmissionPayload(acpConfigSchema, config)).toEqual(config);
+});
+
 test("omits empty optional fields and excludes secrets from x-depends-on", () => {
-  const acpValues = { tool: "opencode", workspaceDir: "" };
-  expect(validateFormValues(acpConfigSchema, acpValues)).toEqual({});
-  expect(buildSubmissionPayload(acpConfigSchema, acpValues)).toEqual({
-    tool: "opencode",
+  const acpValues = { prompt: "hello", workspaceDir: "" };
+  expect(validateFormValues(acpPromptActionSchema, acpValues)).toEqual({});
+  expect(buildSubmissionPayload(acpPromptActionSchema, acpValues)).toEqual({
+    prompt: "hello",
   });
+  expect(
+    extractDependsOnState(acpPromptActionSchema, "model", {
+      prompt: "hello",
+      workspaceDir: "/tmp/project",
+    }),
+  ).toEqual({ workspaceDir: "/tmp/project" });
 
   const formState = extractDependsOnState(demoConfigSchema, "choice", {
     name: "alpha",

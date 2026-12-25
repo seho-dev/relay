@@ -19,7 +19,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use relay_sdk::UncertainExecution;
 use std::{
     future::Future,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -142,45 +142,58 @@ impl Turn {
 
 type TurnState = Arc<Mutex<Option<Turn>>>;
 
-pub(super) async fn models(tool: &Tool, executable: &Path, budget: Duration) -> Result<Vec<Model>> {
-    run_agent(tool, executable, budget, |connection, cwd, _| async move {
-        let init = initialize(&connection).await?;
-        let catalog = if init
-            .agent_capabilities
-            .session_capabilities
-            .options
-            .is_some()
-        {
-            let response = connection
-                .send_request(SessionOptionsRequest::new(cwd).meta(tool.session_meta()))
-                .block_task()
-                .await
-                .map_err(|error| agent_error("list models", error))?;
-            catalog(response.config_options.as_deref().unwrap_or_default())?
-        } else {
-            open_session(
-                &connection,
-                NewSessionRequest::new(cwd).meta(tool.session_meta()),
-            )
-            .await?
-            .1
-        };
-        Ok(catalog.map_or_else(Vec::new, |catalog| catalog.models))
-    })
+pub(super) async fn models(
+    tool: &Tool,
+    command: Command,
+    budget: Duration,
+    workspace: Option<&str>,
+) -> Result<Vec<Model>> {
+    run_agent(
+        tool,
+        command,
+        budget,
+        workspace,
+        |connection, cwd, _| async move {
+            let init = initialize(&connection).await?;
+            let catalog = if init
+                .agent_capabilities
+                .session_capabilities
+                .options
+                .is_some()
+            {
+                let response = connection
+                    .send_request(SessionOptionsRequest::new(cwd).meta(tool.session_meta()))
+                    .block_task()
+                    .await
+                    .map_err(|error| agent_error("list models", error))?;
+                catalog(response.config_options.as_deref().unwrap_or_default())?
+            } else {
+                open_session(
+                    &connection,
+                    NewSessionRequest::new(cwd).meta(tool.session_meta()),
+                )
+                .await?
+                .1
+            };
+            Ok(catalog.map_or_else(Vec::new, |catalog| catalog.models))
+        },
+    )
     .await
 }
 
 pub(super) async fn prompt(
     tool: &Tool,
-    executable: &Path,
+    command: Command,
     budget: Duration,
+    workspace: Option<&str>,
     model: Option<&str>,
     text: &str,
 ) -> Result<Reply> {
     run_agent(
         tool,
-        executable,
+        command,
         budget,
+        workspace,
         |connection, cwd, state| async move {
             initialize(&connection).await?;
             let (session, catalog) = open_session(
@@ -278,19 +291,19 @@ async fn select_model(
 
 async fn run_agent<T, F: Future<Output = Result<T>>>(
     tool: &Tool,
-    executable: &Path,
+    mut command: Command,
     budget: Duration,
+    workspace: Option<&str>,
     run: impl FnOnce(ConnectionTo<Agent>, PathBuf, TurnState) -> F,
 ) -> Result<T> {
     let started = Instant::now();
     let budget = budget.saturating_sub(HOST_HEADROOM);
     let deadline = started.checked_add(budget).context("invalid ACP timeout")?;
     let temp = tempfile::tempdir().context("create ACP working directory")?;
-    let cwd = std::path::absolute(temp.path()).context("resolve ACP working directory")?;
-    let mut child = Command::new(executable)
-        .args(tool.args)
-        .envs(tool.env.iter().copied())
-        .current_dir(&cwd)
+    let process_dir = std::path::absolute(temp.path()).context("resolve ACP working directory")?;
+    tool.configure_adapter(&mut command, workspace);
+    let mut child = command
+        .current_dir(&process_dir)
         .kill_on_drop(true)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -299,6 +312,7 @@ async fn run_agent<T, F: Future<Output = Result<T>>>(
         .context("start ACP agent")?;
     let stdin = child.stdin.take().unwrap().compat_write();
     let stdout = child.stdout.take().unwrap().take(MAX_STDOUT).compat();
+    let cwd = workspace.map_or(process_dir, PathBuf::from);
     let state = TurnState::default();
     let mut result = None;
     let connection = Client

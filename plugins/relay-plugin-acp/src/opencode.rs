@@ -1,6 +1,6 @@
-use crate::{valid_model_id, PromptParams};
+use crate::PromptParams;
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use relay_sdk::{SelectOption, UncertainExecution, MAX_FRAME_BYTES};
+use relay_sdk::UncertainExecution;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -41,7 +41,6 @@ struct CatalogModel {
     id: String,
     #[serde(rename = "providerID")]
     provider_id: String,
-    name: String,
     enabled: bool,
 }
 
@@ -60,11 +59,11 @@ struct Receipt {
 }
 
 impl Service {
-    async fn discover(executable: &Path, budget: Duration) -> Result<Self> {
+    async fn discover(command: Command, budget: Duration) -> Result<Self> {
         let deadline = Instant::now()
             .checked_add(budget.saturating_sub(HOST_HEADROOM))
             .context("invalid OpenCode timeout")?;
-        let registry = timeout_at(deadline, load_registry(executable))
+        let registry = timeout_at(deadline, load_registry(command))
             .await
             .context("OpenCode shared service discovery timed out")??;
         let mut version = registry.version.splitn(3, '.');
@@ -79,7 +78,7 @@ impl Service {
                         .next()
                         .is_some_and(|p| p.parse::<u64>().is_ok())
                 }),
-            "acp.code and code-models require the OpenCode V2 shared service"
+            "acp.code requires the OpenCode V2 shared service"
         );
         let origin = loopback_origin(&registry.url)
             .context("invalid OpenCode service origin; expected literal loopback HTTP")?;
@@ -167,8 +166,8 @@ impl Service {
     }
 }
 
-async fn load_registry(executable: &Path) -> Result<Registry> {
-    let mut child = Command::new(executable)
+async fn load_registry(mut command: Command) -> Result<Registry> {
+    let mut child = command
         .args(["debug", "paths", "state"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -290,39 +289,8 @@ fn uncertain(session: &str, message: &str) -> anyhow::Error {
     .into()
 }
 
-pub(super) async fn models(
-    executable: &Path,
-    budget: Duration,
-    workspace: &str,
-) -> Result<Vec<SelectOption>> {
-    let service = Service::discover(executable, budget).await?;
-    let options: Vec<_> = service
-        .catalog(workspace)
-        .await?
-        .into_iter()
-        .map(|model| {
-            let value = format!("{}/{}", model.provider_id, model.id);
-            ensure!(
-                !model.provider_id.contains('/')
-                    && valid_model_id(&value)
-                    && split_model(&value).is_some(),
-                "invalid OpenCode catalog model ID"
-            );
-            Ok(SelectOption {
-                label: model.name,
-                value: json!(value),
-            })
-        })
-        .collect::<Result<_>>()?;
-    ensure!(
-        serde_json::to_vec(&options)?.len() <= MAX_FRAME_BYTES - 1024,
-        "OpenCode model options too large"
-    );
-    Ok(options)
-}
-
 pub(super) async fn dispatch(
-    executable: &Path,
+    command: Command,
     budget: Duration,
     workspace: &str,
     params: PromptParams,
@@ -332,7 +300,7 @@ pub(super) async fn dispatch(
         .as_deref()
         .map(|model| split_model(model).context("OpenCode model must be providerID/id"))
         .transpose()?;
-    let service = Service::discover(executable, budget).await?;
+    let service = Service::discover(command, budget).await?;
     let mut body = json!({"location":{"directory":workspace},"title":"Relay task (acp.code)"});
     if let Some((provider, id)) = selected {
         ensure!(

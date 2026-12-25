@@ -239,10 +239,6 @@ impl Client {
     }
 }
 
-pub(super) async fn models(budget: Duration) -> Result<Vec<SelectOption>> {
-    Client::connect(budget).await?.catalog().await
-}
-
 pub(super) async fn dispatch(
     budget: Duration,
     workspace: &str,

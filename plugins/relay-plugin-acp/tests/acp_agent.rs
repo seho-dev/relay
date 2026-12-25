@@ -1,8 +1,7 @@
 //! The ACP plugin end to end: the real plugin binary over the Relay wire
 //! protocol, driving a fake local ACP agent over stdio.
 //!
-//! The plugin child gets a fixed environment, so the fake agent is found on
-//! its `PATH` without touching the environment of the test process.
+//! The plugin has an empty inherited PATH; instance config locates fake tools.
 
 use futures_util::{SinkExt, StreamExt};
 use relay_sdk::{read_message, write_message, Message, RpcError};
@@ -64,10 +63,10 @@ struct Plugin {
 }
 
 impl Plugin {
-    async fn spawn(binary: &Path, path: &Path, log: &Path) -> Self {
+    async fn spawn(binary: &Path, log: &Path) -> Self {
         let mut child = Command::new(binary)
             .env_clear()
-            .env("PATH", path)
+            .env("PATH", "")
             .env("HOME", log.parent().expect("fixture log parent"))
             .env("RELAY_ACP_FAKE_LOG", log)
             .stdin(Stdio::piped())
@@ -113,7 +112,11 @@ impl Plugin {
 }
 
 fn options(instance: &str, source: &str) -> Value {
-    json!({"instanceId": instance, "source": source, "formState": {}})
+    form_options(instance, source, json!({}))
+}
+
+fn form_options(instance: &str, source: &str, form_state: Value) -> Value {
+    json!({"instanceId": instance, "source": source, "formState": form_state})
 }
 
 fn execute(instance: &str, params: Value) -> Value {
@@ -131,6 +134,28 @@ fn execute_code(instance: &str, params: Value) -> Value {
     let mut request = execute(instance, params);
     request["actionId"] = json!("acp.code");
     request
+}
+
+fn project(directory: &Path, name: &str) -> String {
+    let path = directory.join(name);
+    std::fs::create_dir(&path).unwrap();
+    path.canonicalize().unwrap().to_str().unwrap().to_string()
+}
+
+fn log_entries(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn last_cwd(log: &Path, method: &str) -> Option<String> {
+    log_entries(log)
+        .into_iter()
+        .rev()
+        .find(|entry| entry["method"] == method)
+        .and_then(|entry| entry["params"]["cwd"].as_str().map(str::to_string))
 }
 
 fn values(options: &Value) -> Vec<&str> {
@@ -151,9 +176,13 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     for tool in ["opencode", "codex-acp", "claude-agent-acp"] {
         std::os::unix::fs::symlink(&agent_binary, bin.join(tool)).unwrap();
     }
+    let path = std::env::join_paths([&directory.path().join("missing bin"), &bin])
+        .unwrap()
+        .into_string()
+        .unwrap();
     let log = directory.path().join("agent.log");
 
-    let mut plugin = Plugin::spawn(&plugin_binary, &bin, &log).await;
+    let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
     let manifest = plugin
         .ok(
             "handshake",
@@ -163,9 +192,17 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     assert_eq!(manifest["id"], "acp");
     assert_eq!(manifest["hostVersion"], "^0.1");
     assert_eq!(manifest["actions"][0]["id"], "acp.prompt");
-    // The tool is part of the instance configuration, not of the action.
-    assert_eq!(manifest["configSchema"]["required"], json!(["tool"]));
-    let mut tools: Vec<&str> = manifest["configSchema"]["properties"]["tool"]["enum"]
+    assert_eq!(
+        manifest["configSchema"]["required"],
+        json!(["tool", "path"])
+    );
+    let config_props = manifest["configSchema"]["properties"].as_object().unwrap();
+    assert_eq!(config_props.len(), 2);
+    assert_eq!(
+        config_props["path"],
+        json!({"type":"string","title":"PATH","minLength":1})
+    );
+    let mut tools: Vec<&str> = config_props["tool"]["enum"]
         .as_array()
         .unwrap()
         .iter()
@@ -173,34 +210,62 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         .collect();
     tools.sort();
     assert_eq!(tools, vec!["claude-code", "codex", "opencode"]);
-    let action = &manifest["actions"][0]["schema"]["properties"];
-    assert!(action.get("tool").is_none());
-    assert!(action.get("model").is_some());
+    let actions = manifest["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 2);
+    for action in actions {
+        let schema = &action["schema"];
+        assert!(schema["properties"].get("tool").is_none());
+        assert!(schema["properties"].get("path").is_none());
+        assert_eq!(schema["properties"]["model"]["x-options-source"], "models");
+        assert_eq!(
+            schema["properties"]["model"]["x-depends-on"],
+            json!(["workspaceDir"])
+        );
+    }
+    assert_eq!(actions[0]["schema"]["required"], json!(["prompt"]));
+    assert!(actions[1]["schema"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workspaceDir")));
 
-    // Every instance names its own tool.
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-opencode", "config": {"tool": "opencode"}}),
+            json!({"instanceId": "acp-opencode", "config": {"tool": "opencode", "path": path}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-codex", "config": {"tool": "codex"}}),
+            json!({"instanceId": "acp-codex", "config": {"tool": "codex", "path": path}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-claude", "config": {"tool": "claude-code"}}),
+            json!({"instanceId": "acp-claude", "config": {"tool": "claude-code", "path": path}}),
         )
         .await;
-    // An instance without a tool is refused.
-    assert!(plugin
-        .call("start", json!({"instanceId": "acp-empty", "config": {}}))
-        .await
-        .is_err());
+    for config in [
+        json!({"path": path}),
+        json!({"tool": "opencode"}),
+        json!({"tool": "opencode", "path": ""}),
+        json!({"tool": "opencode", "path": ":/bin"}),
+        json!({"tool": "opencode", "path": "/bin:"}),
+        json!({"tool": "opencode", "path": "/bin::/usr/bin"}),
+        json!({"tool": "opencode", "path": "/bin:relative"}),
+        json!({"tool": "opencode", "path": "/bin\0"}),
+        json!({"tool": "opencode", "path": [path]}),
+        json!({"tool": "opencode", "path": path, "workspaceDir": directory.path()}),
+    ] {
+        assert!(plugin
+            .call(
+                "start",
+                json!({"instanceId": "acp-invalid", "config": config})
+            )
+            .await
+            .is_err());
+    }
 
     // The catalog follows the instance, not the request.
     let models = plugin
@@ -281,7 +346,7 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-short", "config": {"tool": "opencode"}, "timeoutSeconds": 1}),
+            json!({"instanceId": "acp-short", "config": {"tool": "opencode", "path": path}, "timeoutSeconds": 1}),
         )
         .await;
     let params = json!({"prompt": "hang"});
@@ -316,6 +381,11 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         .collect();
     // The Claude adapter answers `session/options` and no lookup prompts.
     assert_eq!(sessions.join(" | "), "session/new | session/new | session/options | session/new | session/new session/set_config_option session/prompt | session/new session/set_config_option session/prompt | session/new | session/new session/prompt");
+    let adapter_paths: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| entry["env"]["PATH"].as_str())
+        .collect();
+    assert_eq!(adapter_paths, vec![path.as_str(); sessions.len()]);
     assert_eq!(
         request("session/set_config_option")["params"]["configId"],
         "model"
@@ -345,22 +415,29 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         "unexpected permission outcome {verdict}"
     );
 
-    // The adapter of the instance has to be on PATH.
+    // Saved instances start without binaries; adapters resolve on use.
     let solo = directory.path().join("solo");
     std::fs::create_dir_all(&solo).unwrap();
     std::os::unix::fs::symlink(&agent_binary, solo.join("opencode")).unwrap();
-    let mut solo = Plugin::spawn(&plugin_binary, &solo, &log).await;
-    solo.ok(
-        "handshake",
-        json!({"protocolVersion": 1, "hostVersion": "0.1.0"}),
-    )
-    .await;
-    // The adapter of the instance has to be on PATH, so the start is refused.
-    assert!(solo
-        .call(
-            "start",
-            json!({"instanceId": "acp-codex", "config": {"tool": "codex"}}),
-        )
+    for tool in ["opencode", "codex", "claude-code"] {
+        plugin
+            .ok(
+                "start",
+                json!({"instanceId": format!("solo-{tool}"), "config": {"tool": tool, "path": solo}}),
+            )
+            .await;
+    }
+    // Binaries available to other instances are not searched.
+    assert!(plugin
+        .call("options", options("solo-codex", "models"))
+        .await
+        .is_err());
+    assert!(plugin
+        .call("options", options("solo-claude-code", "models"))
+        .await
+        .is_err());
+    assert!(plugin
+        .call("options", options("solo-opencode", "code-models"))
         .await
         .is_err());
 }
@@ -415,10 +492,10 @@ async fn native_reply(mut socket: TcpStream, body: Value) {
 async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
     let directory = tempfile::tempdir().unwrap();
     let (plugin_binary, agent_binary) = binaries();
-    std::os::unix::fs::symlink(&agent_binary, directory.path().join("opencode")).unwrap();
-    let workspace = directory.path().join("project space");
-    std::fs::create_dir(&workspace).unwrap();
-    let workspace = workspace.canonicalize().unwrap();
+    let bin = directory.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(&agent_binary, bin.join("opencode")).unwrap();
+    let workspace = project(directory.path(), "project space");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(
         directory.path().join("service.json"),
@@ -428,7 +505,7 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
     let expected_workspace = workspace.clone();
     let native =
         tokio::spawn(async move {
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let (socket, request, body) = native_request(&listener).await;
                 let mut request = request.split_whitespace();
                 assert_eq!(request.next(), Some("GET"));
@@ -441,7 +518,7 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
                         .find(|(key, _)| key == "location[directory]")
                         .unwrap()
                         .1,
-                    expected_workspace.to_str().unwrap()
+                    expected_workspace
                 );
                 assert!(body.is_null());
                 native_reply(socket, json!({"data":[
@@ -481,12 +558,8 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
                     .is_err()
             );
         });
-    let mut plugin = Plugin::spawn(
-        &plugin_binary,
-        directory.path(),
-        &directory.path().join("agent.log"),
-    )
-    .await;
+    let log = directory.path().join("agent.log");
+    let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
     let manifest = plugin
         .ok(
             "handshake",
@@ -499,21 +572,22 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
         .iter()
         .find(|action| action["id"] == "acp.code")
         .unwrap();
-    assert_eq!(code["schema"]["required"], json!(["prompt"]));
+    assert!(code["schema"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("workspaceDir")));
     assert_eq!(
         code["schema"]["properties"]["model"]["x-options-source"],
-        "code-models"
+        "models"
     );
 
-    let bad_directory =
-        json!({"instanceId":"relative","config":{"tool":"opencode","workspaceDir":"relative"}});
-    assert!(plugin.call("start", bad_directory).await.is_err());
-    plugin.ok("start", json!({"instanceId":"native","config":{"tool":"opencode","workspaceDir":workspace},"timeoutSeconds":5})).await;
-    let call = |params| {
-        let mut request = execute("native", params);
-        request["actionId"] = json!("acp.code");
-        request
-    };
+    plugin
+        .ok(
+            "start",
+            json!({"instanceId":"native","config":{"tool":"opencode","path":bin},"timeoutSeconds":5}),
+        )
+        .await;
+    let call = |params| execute_code("native", params);
     for params in [
         json!({}),
         json!({"prompt": ""}),
@@ -521,18 +595,52 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
         json!({"prompt": null}),
         json!({"prompt":"x".repeat(64 * 1024 + 1)}),
     ] {
+        let mut params = params;
+        params["workspaceDir"] = json!(workspace);
         let error = plugin.call("execute", call(params)).await.unwrap_err();
         assert_eq!(error.code, -32000);
         assert!(error.message.contains("prompt"), "{error:?}");
     }
+    assert!(plugin
+        .call("execute", call(json!({"prompt":"x"})))
+        .await
+        .is_err());
+    // The dropdown uses `models` (ACP adapter) with the workspace, not native.
     assert_eq!(
-        plugin.ok("options", options("native", "code-models")).await,
-        json!([{"label":"Test Chat","value":"test/fixtures/chat"}])
+        values(
+            &plugin
+                .ok(
+                    "options",
+                    form_options("native", "models", json!({"workspaceDir": workspace})),
+                )
+                .await
+        ),
+        vec![
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-5",
+            "opencode/grok-code"
+        ]
     );
+    let bad = json!("relative");
+    assert!(plugin
+        .call(
+            "options",
+            form_options("native", "models", json!({"workspaceDir": bad})),
+        )
+        .await
+        .is_err());
+    assert!(plugin
+        .call("execute", call(json!({"prompt":"x","workspaceDir":bad})))
+        .await
+        .is_err());
+    assert!(plugin
+        .call("options", options("native", "code-models"))
+        .await
+        .is_err());
     let error = plugin
         .call(
             "execute",
-            call(json!({"prompt":"update the test","model":"test/disabled"})),
+            call(json!({"prompt":"update the test","workspaceDir":workspace,"model":"test/disabled"})),
         )
         .await
         .unwrap_err();
@@ -541,15 +649,25 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
     let result = plugin
         .ok(
             "execute",
-            call(json!({"prompt":"  update the test  ","model":"test/fixtures/chat"})),
+            call(json!({"prompt":"  update the test  ","workspaceDir":workspace,"model":"test/fixtures/chat"})),
         )
         .await;
     assert_eq!(
         result["output"],
         json!({"tool":"opencode","workspaceDir":workspace,"sessionId":"ses_fixture","messageId":"msg_fixture","status":"dispatched"})
     );
+    assert_eq!(
+        log_entries(&log)
+            .iter()
+            .find_map(|entry| entry["path"].as_str())
+            .expect("registry CLI launch"),
+        bin.to_str().unwrap()
+    );
     let error = plugin
-        .call("execute", call(json!({"prompt":"retry check"})))
+        .call(
+            "execute",
+            call(json!({"prompt":"retry check","workspaceDir":workspace})),
+        )
         .await
         .unwrap_err();
     assert_eq!(error.code, -32002);
@@ -620,17 +738,10 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     std::fs::create_dir_all(&bin).unwrap();
     // Native dispatch only needs the Code CLI, not the ACP adapter.
     std::os::unix::fs::symlink(&agent_binary, bin.join("claude")).unwrap();
-    let workspace = directory.path().join("project space");
-    std::fs::create_dir(&workspace).unwrap();
-    let workspace = workspace
-        .canonicalize()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    let workspace = project(directory.path(), "project space");
     let log = directory.path().join("agent.log");
 
-    let mut plugin = Plugin::spawn(&plugin_binary, &bin, &log).await;
+    let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
     plugin
         .ok(
             "handshake",
@@ -640,7 +751,7 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "claude", "config": {"tool": "claude-code", "workspaceDir": workspace}, "timeoutSeconds": 5}),
+            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin}, "timeoutSeconds": 5}),
         )
         .await;
 
@@ -649,7 +760,7 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
             "execute",
             execute_code(
                 "claude",
-                json!({"prompt": "  update the test  ", "model": "sonnet-fixture"}),
+                json!({"prompt": "  update the test  ", "workspaceDir": workspace, "model": "sonnet-fixture"}),
             ),
         )
         .await;
@@ -665,7 +776,10 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     let result = plugin
         .ok(
             "execute",
-            execute_code("claude", json!({"prompt": "follow up"})),
+            execute_code(
+                "claude",
+                json!({"prompt": "follow up", "workspaceDir": workspace}),
+            ),
         )
         .await;
     assert_eq!(result["output"]["sessionId"], "7c5dcf5d");
@@ -679,6 +793,7 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     for entry in &entries {
         assert_eq!(entry["cli"], "claude");
         assert_eq!(entry["cwd"], workspace);
+        assert_eq!(entry["path"], json!(bin));
         for arg in entry["args"].as_array().unwrap() {
             let arg = arg.as_str().unwrap();
             assert!(
@@ -709,58 +824,55 @@ async fn acp_code_starts_and_dispatches_native_codex_without_acp_adapter() {
         .prefix("relay-acp-")
         .tempdir_in("/tmp")
         .unwrap();
-    let (plugin_binary, agent_binary) = binaries();
+    let (plugin_binary, _) = binaries();
     let bin = directory.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    // Native dispatch only needs the Code CLI to be present, not the ACP adapter.
-    std::os::unix::fs::symlink(&agent_binary, bin.join("codex")).unwrap();
-    let workspace = directory.path().join("project space");
-    std::fs::create_dir(&workspace).unwrap();
-    let workspace = workspace
-        .canonicalize()
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
+    // Native Codex uses only the running App Server socket: no `codex` or `codex-acp`.
+    let workspace = project(directory.path(), "project space");
     let socket = directory
         .path()
         .join(".codex/app-server-control/app-server-control.sock");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
-    let listener = UnixListener::bind(&socket).unwrap();
-    let server = tokio::spawn(async move {
-        let mut events = Vec::new();
-        for _ in 0..2 {
-            let (stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
-                .await
-                .unwrap()
-                .unwrap();
-            serve_codex(stream, &mut events).await;
-        }
-        events
-    });
     let log = directory.path().join("agent.log");
 
-    let mut plugin = Plugin::spawn(&plugin_binary, &bin, &log).await;
+    let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
     plugin
         .ok(
             "handshake",
             json!({"protocolVersion": 1, "hostVersion": "0.1.0"}),
         )
         .await;
+    // Saved instance starts before the App Server socket exists.
     plugin
         .ok(
             "start",
-            json!({"instanceId": "codex", "config": {"tool": "codex", "workspaceDir": workspace}, "timeoutSeconds": 5}),
+            json!({"instanceId": "codex", "config": {"tool": "codex", "path": bin}, "timeoutSeconds": 5}),
         )
         .await;
-    let models = plugin.ok("options", options("codex", "code-models")).await;
-    assert_eq!(models, json!([{"label": "GPT-5", "value": "gpt-5"}]));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = tokio::spawn(async move {
+        let mut events = Vec::new();
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        serve_codex(stream, &mut events).await;
+        events
+    });
+    assert!(plugin
+        .call("options", options("codex", "models"))
+        .await
+        .is_err());
+    assert!(plugin
+        .call("options", options("codex", "code-models"))
+        .await
+        .is_err());
     let result = plugin
         .ok(
             "execute",
             execute_code(
                 "codex",
-                json!({"prompt": "  update the test  ", "model": "gpt-5"}),
+                json!({"prompt": "  update the test  ", "workspaceDir": workspace, "model": "gpt-5"}),
             ),
         )
         .await;
@@ -789,9 +901,6 @@ async fn acp_code_starts_and_dispatches_native_codex_without_acp_adapter() {
             "initialize",
             "initialized",
             "model/list",
-            "initialize",
-            "initialized",
-            "model/list",
             "thread/start",
             "turn/start",
         ]
@@ -813,4 +922,160 @@ async fn acp_code_starts_and_dispatches_native_codex_without_acp_adapter() {
         turn["params"]["input"],
         json!([{"type": "text", "text": "  update the test  ", "text_elements": []}])
     );
+}
+
+#[tokio::test]
+async fn acp_prompt_workspace_dir_drives_acp_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (plugin_binary, agent_binary) = binaries();
+    let bin = directory.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["opencode", "codex-acp", "claude-agent-acp"] {
+        std::os::unix::fs::symlink(&agent_binary, bin.join(tool)).unwrap();
+    }
+    let first = project(directory.path(), "project one");
+    let second = project(directory.path(), "project two");
+    let log = directory.path().join("agent.log");
+
+    let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
+    plugin
+        .ok(
+            "handshake",
+            json!({"protocolVersion": 1, "hostVersion": "0.1.0"}),
+        )
+        .await;
+    plugin
+        .ok(
+            "start",
+            json!({"instanceId": "opencode", "config": {"tool": "opencode", "path": bin}}),
+        )
+        .await;
+    plugin
+        .ok(
+            "start",
+            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin}}),
+        )
+        .await;
+    plugin
+        .ok(
+            "start",
+            json!({"instanceId": "codex", "config": {"tool": "codex", "path": bin}}),
+        )
+        .await;
+    assert_eq!(
+        values(&plugin.ok("options", options("opencode", "models")).await),
+        vec![
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-5",
+            "opencode/grok-code"
+        ]
+    );
+    assert!(Path::new(&last_cwd(&log, "session/new").unwrap()).is_absolute());
+
+    // One instance acts on two projects; `session/new` carries the canonical path.
+    assert_eq!(
+        values(
+            &plugin
+                .ok(
+                    "options",
+                    form_options("opencode", "models", json!({"workspaceDir": first})),
+                )
+                .await
+        ),
+        vec![
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-5",
+            "opencode/grok-code"
+        ]
+    );
+    assert_eq!(
+        last_cwd(&log, "session/new").as_deref(),
+        Some(first.as_str())
+    );
+    for workspace in [&first, &second] {
+        let output = plugin
+            .ok(
+                "execute",
+                execute(
+                    "opencode",
+                    json!({"model": "openai/gpt-5", "prompt": "hello", "workspaceDir": workspace}),
+                ),
+            )
+            .await;
+        assert_eq!(output["output"]["text"], "Hello world");
+        assert_eq!(
+            last_cwd(&log, "session/new").as_deref(),
+            Some(workspace.as_str())
+        );
+    }
+    // `session/options` is used when the agent advertises it.
+    assert_eq!(
+        values(
+            &plugin
+                .ok(
+                    "options",
+                    form_options("claude", "models", json!({"workspaceDir": second})),
+                )
+                .await
+        ),
+        vec!["claude-sonnet-4-5", "claude-opus-4-1"]
+    );
+    assert_eq!(
+        last_cwd(&log, "session/options").as_deref(),
+        Some(second.as_str())
+    );
+    let entries = log_entries(&log);
+    let claude_options = entries
+        .iter()
+        .find(|entry| entry["method"] == "session/options")
+        .expect("session/options");
+    let claude_options = &claude_options["params"]["_meta"]["claudeCode"]["options"];
+    assert_eq!(claude_options["settingSources"], json!(["user"]));
+    assert_eq!(claude_options["settings"]["disableAllHooks"], json!(true));
+    assert_eq!(claude_options["tools"], json!([]));
+
+    // Codex ACP config pins the selected workspace to untrusted on startup.
+    assert_eq!(
+        values(
+            &plugin
+                .ok(
+                    "options",
+                    form_options("codex", "models", json!({"workspaceDir": first})),
+                )
+                .await
+        ),
+        vec!["gpt-5-codex", "gpt-5-mini"]
+    );
+    let entries = log_entries(&log);
+    let config: Value = serde_json::from_str(
+        entries
+            .iter()
+            .find_map(|entry| entry["env"]["CODEX_CONFIG"].as_str())
+            .expect("codex startup env"),
+    )
+    .unwrap();
+    assert_eq!(
+        config["projects"][first.as_str()]["trust_level"],
+        "untrusted"
+    );
+    assert!(entries
+        .iter()
+        .any(|entry| entry["env"]["OPENCODE_DISABLE_CLAUDE_CODE"] == "1"));
+    assert!(plugin
+        .call(
+            "options",
+            form_options("opencode", "models", json!({"workspaceDir": "relative"})),
+        )
+        .await
+        .is_err());
+    assert!(plugin
+        .call(
+            "execute",
+            execute(
+                "opencode",
+                json!({"prompt": "hello", "workspaceDir": "relative"})
+            ),
+        )
+        .await
+        .is_err());
 }

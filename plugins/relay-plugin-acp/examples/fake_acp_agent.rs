@@ -106,6 +106,10 @@ fn main() -> Result<()> {
             .eq(["debug", "paths", "state"])
     {
         let log = std::env::var_os("RELAY_ACP_FAKE_LOG").expect("fixture log path");
+        record(
+            &mut open_log()?,
+            &json!({"path": std::env::var("PATH").ok()}),
+        );
         println!("{}", Path::new(&log).parent().unwrap().display());
         return Ok(());
     }
@@ -117,6 +121,7 @@ fn main() -> Result<()> {
                 "cli": "claude",
                 "args": args,
                 "cwd": std::env::current_dir()?.display().to_string(),
+                "path": std::env::var("PATH").ok(),
             }),
         );
         println!("backgrounded · 7c5dcf5d");
@@ -126,6 +131,16 @@ fn main() -> Result<()> {
     let session = format!("session-{tool}");
     let mut current = models[0].0.to_string();
     let mut log = open_log()?;
+    record(
+        &mut log,
+        &json!({
+            "env": {
+                "PATH": std::env::var("PATH").ok(),
+                "CODEX_CONFIG": std::env::var("CODEX_CONFIG").ok(),
+                "OPENCODE_DISABLE_CLAUDE_CODE": std::env::var("OPENCODE_DISABLE_CLAUDE_CODE").ok(),
+            }
+        }),
+    );
 
     let mut reader = BufReader::new(std::io::stdin().lock());
     let mut out = std::io::stdout();

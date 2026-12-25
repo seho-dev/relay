@@ -2,7 +2,7 @@ use crate::PromptParams;
 use anyhow::{bail, ensure, Context, Result};
 use relay_sdk::UncertainExecution;
 use serde_json::{json, Value};
-use std::{io, path::Path, process::Stdio, time::Duration};
+use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
@@ -14,7 +14,7 @@ const MAX_STREAM_BYTES: u64 = 16 * 1024;
 const RECEIPT_LABEL: &str = "backgrounded · ";
 
 pub(super) async fn dispatch(
-    executable: &Path,
+    mut command: Command,
     budget: Duration,
     workspace: &str,
     params: PromptParams,
@@ -22,7 +22,6 @@ pub(super) async fn dispatch(
     let deadline = Instant::now()
         .checked_add(budget.saturating_sub(HOST_HEADROOM))
         .context("invalid Claude Code timeout")?;
-    let mut command = Command::new(executable);
     command.arg("--bg");
     if let Some(model) = params.model {
         ensure!(
