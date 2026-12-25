@@ -97,7 +97,7 @@ Do not put credentials in action or quick-action parameters: they are persisted 
 
 The maintained manifests cover the subset:
 
-- [ACP](../../../plugins/relay-plugin-acp/src/lib.rs): an instance tool enum and dynamic model selectors with separate sources for text prompts and project tasks.
+- [ACP](../../../plugins/relay-plugin-acp/src/lib.rs): an instance tool enum and a shared dynamic model selector driven by `workspaceDir`.
 - [Demo](../../../plugins/relay-plugin-demo/src/lib.rs): an open configuration object, the `text`, `secret`, and `select` widgets, `x-depends-on`, and a quick action.
 - [GitLab](../../../plugins/relay-plugin-gitlab/src/manifest.rs): `default` annotations, number ranges, and a secret field.
 - [Mattermost](../../../plugins/relay-plugin-mattermost/src/manifest.rs): `enum`, `format`, `pattern`, and the `oneOf` conditional.
