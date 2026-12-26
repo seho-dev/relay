@@ -1,7 +1,8 @@
 //! Fake local ACP agent for the ACP plugin integration test.
 //!
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio like a real ACP agent.
-//! The impersonated tool comes from `argv[0]`, so one binary serves as
+//! The impersonated tool comes from `argv[0]` (ignoring a `custom-` prefix and
+//! any `:` suffix), so one binary serves as
 //! `opencode` (provider/model IDs), `claude-agent-acp` (`session/options`) and
 //! `codex-acp`. Every received request and the verdict of the permission
 //! request are appended to the file in `RELAY_ACP_FAKE_LOG`, one JSON object
@@ -87,16 +88,22 @@ fn open_log() -> Result<Option<std::fs::File>> {
     })
 }
 
+/// The impersonated tool comes from `argv[0]`; a `custom-` prefix and any `:`
+/// suffix are ignored so fixtures can use non-default executable names.
+fn tool_from_arg0(arg0: &str) -> String {
+    let name = Path::new(arg0)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = name.split(':').next().unwrap_or(&name);
+    name.strip_prefix("custom-").unwrap_or(name).to_string()
+}
+
 fn main() -> Result<()> {
     let mut raw = std::env::args();
     let tool = raw
         .next()
-        .map(|arg| {
-            Path::new(&arg)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
+        .map(|arg| tool_from_arg0(&arg))
         .unwrap_or_default();
     let args: Vec<String> = raw.collect();
     if tool == "opencode"

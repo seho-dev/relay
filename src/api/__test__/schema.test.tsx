@@ -106,7 +106,7 @@ const acpConfigSchema: JsonSchema = {
       title: "Tool",
       enum: ["claude-code", "codex", "opencode"],
     },
-    path: { type: "string", title: "PATH", minLength: 1 },
+    path: { type: "string", title: "Executable path", minLength: 1 },
   },
   required: ["tool", "path"],
 };
@@ -236,8 +236,8 @@ test("handles Mattermost oneOf conditionals and strips forbidden keys", () => {
   });
 });
 
-test("requires PATH in ACP instance config and preserves its value", () => {
-  const config = { tool: "opencode", path: "/opt/tool bin:/usr/bin" };
+test("requires executable path in ACP instance config and preserves its value", () => {
+  const config = { tool: "opencode", path: "/opt/tool bin/opencode" };
   expect(
     validateFormValues(acpConfigSchema, { tool: config.tool }).path,
   ).toBeDefined();

@@ -136,6 +136,13 @@ fn execute_code(instance: &str, params: Value) -> Value {
     request
 }
 
+fn link_tools(bin: &Path, agent_binary: &Path, names: &[&str]) {
+    std::fs::create_dir_all(bin).unwrap();
+    for name in names {
+        std::os::unix::fs::symlink(agent_binary, bin.join(name)).unwrap();
+    }
+}
+
 fn project(directory: &Path, name: &str) -> String {
     let path = directory.join(name);
     std::fs::create_dir(&path).unwrap();
@@ -171,15 +178,19 @@ fn values(options: &Value) -> Vec<&str> {
 async fn acp_plugin_drives_a_local_agent_over_stdio() {
     let directory = tempfile::tempdir().unwrap();
     let (plugin_binary, agent_binary) = binaries();
-    let bin = directory.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    for tool in ["opencode", "codex-acp", "claude-agent-acp"] {
-        std::os::unix::fs::symlink(&agent_binary, bin.join(tool)).unwrap();
-    }
-    let path = std::env::join_paths([&directory.path().join("missing bin"), &bin])
-        .unwrap()
-        .into_string()
-        .unwrap();
+    let bin = directory.path().join("bin with space");
+    link_tools(
+        &bin,
+        &agent_binary,
+        &[
+            "custom-opencode:1",
+            "custom-codex-acp",
+            "custom-claude-agent-acp",
+        ],
+    );
+    let opencode_exe = bin.join("custom-opencode:1");
+    let codex_exe = bin.join("custom-codex-acp");
+    let claude_exe = bin.join("custom-claude-agent-acp");
     let log = directory.path().join("agent.log");
 
     let mut plugin = Plugin::spawn(&plugin_binary, &log).await;
@@ -201,7 +212,7 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     assert_eq!(config_props.len(), 2);
     assert_eq!(
         config_props["path"],
-        json!({"type":"string","title":"PATH","minLength":1})
+        json!({"type":"string","title":"Executable path","minLength":1})
     );
     let mut tools: Vec<&str> = config_props["tool"]["enum"]
         .as_array()
@@ -232,32 +243,30 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-opencode", "config": {"tool": "opencode", "path": path}}),
+            json!({"instanceId": "acp-opencode", "config": {"tool": "opencode", "path": opencode_exe}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-codex", "config": {"tool": "codex", "path": path}}),
+            json!({"instanceId": "acp-codex", "config": {"tool": "codex", "path": codex_exe}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-claude", "config": {"tool": "claude-code", "path": path}}),
+            json!({"instanceId": "acp-claude", "config": {"tool": "claude-code", "path": claude_exe}}),
         )
         .await;
     for config in [
-        json!({"path": path}),
+        json!({"path": opencode_exe}),
         json!({"tool": "opencode"}),
         json!({"tool": "opencode", "path": ""}),
-        json!({"tool": "opencode", "path": ":/bin"}),
-        json!({"tool": "opencode", "path": "/bin:"}),
-        json!({"tool": "opencode", "path": "/bin::/usr/bin"}),
-        json!({"tool": "opencode", "path": "/bin:relative"}),
-        json!({"tool": "opencode", "path": "/bin\0"}),
-        json!({"tool": "opencode", "path": [path]}),
-        json!({"tool": "opencode", "path": path, "workspaceDir": directory.path()}),
+        json!({"tool": "opencode", "path": "relative/opencode"}),
+        json!({"tool": "opencode", "path": "bin/opencode"}),
+        json!({"tool": "opencode", "path": "/tmp/opencode\0"}),
+        json!({"tool": "opencode", "path": [opencode_exe]}),
+        json!({"tool": "opencode", "path": opencode_exe, "workspaceDir": directory.path()}),
     ] {
         assert!(plugin
             .call(
@@ -347,7 +356,7 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "acp-short", "config": {"tool": "opencode", "path": path}, "timeoutSeconds": 1}),
+            json!({"instanceId": "acp-short", "config": {"tool": "opencode", "path": opencode_exe}, "timeoutSeconds": 1}),
         )
         .await;
     let params = json!({"prompt": "hang"});
@@ -386,7 +395,7 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         .iter()
         .filter_map(|entry| entry["env"]["PATH"].as_str())
         .collect();
-    assert_eq!(adapter_paths, vec![path.as_str(); sessions.len()]);
+    assert_eq!(adapter_paths, vec![bin.to_str().unwrap(); sessions.len()]);
     assert_eq!(
         request("session/set_config_option")["params"]["configId"],
         "model"
@@ -416,29 +425,28 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         "unexpected permission outcome {verdict}"
     );
 
-    // Saved instances start without binaries; adapters resolve on use.
+    // A directory with default-named binaries is not a valid executable path.
     let solo = directory.path().join("solo");
-    std::fs::create_dir_all(&solo).unwrap();
-    std::os::unix::fs::symlink(&agent_binary, solo.join("opencode")).unwrap();
-    for tool in ["opencode", "codex", "claude-code"] {
-        plugin
-            .ok(
-                "start",
-                json!({"instanceId": format!("solo-{tool}"), "config": {"tool": tool, "path": solo}}),
-            )
-            .await;
-    }
-    // Binaries available to other instances are not searched.
+    link_tools(
+        &solo,
+        &agent_binary,
+        &["opencode", "codex-acp", "claude-agent-acp"],
+    );
+    plugin
+        .ok(
+            "start",
+            json!({"instanceId": "solo-opencode", "config": {"tool": "opencode", "path": solo}}),
+        )
+        .await;
     assert!(plugin
-        .call("options", options("solo-codex", "models"))
+        .call("options", options("solo-opencode", "models"))
         .await
         .is_err());
     assert!(plugin
-        .call("options", options("solo-claude-code", "models"))
-        .await
-        .is_err());
-    assert!(plugin
-        .call("options", options("solo-opencode", "code-models"))
+        .call(
+            "execute",
+            execute("solo-opencode", json!({"prompt": "hello"}))
+        )
         .await
         .is_err());
 }
@@ -494,8 +502,7 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
     let directory = tempfile::tempdir().unwrap();
     let (plugin_binary, agent_binary) = binaries();
     let bin = directory.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(&agent_binary, bin.join("opencode")).unwrap();
+    link_tools(&bin, &agent_binary, &["custom-opencode"]);
     let workspace = project(directory.path(), "project space");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(
@@ -585,7 +592,7 @@ async fn acp_code_validates_and_dispatches_without_waiting_for_a_reply() {
     plugin
         .ok(
             "start",
-            json!({"instanceId":"native","config":{"tool":"opencode","path":bin},"timeoutSeconds":5}),
+            json!({"instanceId":"native","config":{"tool":"opencode","path":bin.join("custom-opencode")},"timeoutSeconds":5}),
         )
         .await;
     let call = |params| execute_code("native", params);
@@ -736,9 +743,8 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     let directory = tempfile::tempdir().unwrap();
     let (plugin_binary, agent_binary) = binaries();
     let bin = directory.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
     // Native dispatch only needs the Code CLI, not the ACP adapter.
-    std::os::unix::fs::symlink(&agent_binary, bin.join("claude")).unwrap();
+    link_tools(&bin, &agent_binary, &["custom-claude"]);
     let workspace = project(directory.path(), "project space");
     let log = directory.path().join("agent.log");
 
@@ -752,7 +758,7 @@ async fn acp_code_starts_and_dispatches_native_claude_without_acp_adapter() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin}, "timeoutSeconds": 5}),
+            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin.join("custom-claude")}, "timeoutSeconds": 5}),
         )
         .await;
 
@@ -826,9 +832,9 @@ async fn acp_code_starts_and_dispatches_native_codex_without_acp_adapter() {
         .tempdir_in("/tmp")
         .unwrap();
     let (plugin_binary, _) = binaries();
-    let bin = directory.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    // Native Codex uses only the running App Server socket: no `codex` or `codex-acp`.
+    // Native Codex uses only the running App Server socket: no executable is spawned.
+    let executable = directory.path().join("bin").join("codex");
+    assert!(!executable.exists());
     let workspace = project(directory.path(), "project space");
     let socket = directory
         .path()
@@ -847,7 +853,7 @@ async fn acp_code_starts_and_dispatches_native_codex_without_acp_adapter() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "codex", "config": {"tool": "codex", "path": bin}, "timeoutSeconds": 5}),
+            json!({"instanceId": "codex", "config": {"tool": "codex", "path": executable}, "timeoutSeconds": 5}),
         )
         .await;
     let listener = UnixListener::bind(&socket).unwrap();
@@ -930,10 +936,11 @@ async fn acp_prompt_workspace_dir_drives_acp_sessions() {
     let directory = tempfile::tempdir().unwrap();
     let (plugin_binary, agent_binary) = binaries();
     let bin = directory.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    for tool in ["opencode", "codex-acp", "claude-agent-acp"] {
-        std::os::unix::fs::symlink(&agent_binary, bin.join(tool)).unwrap();
-    }
+    link_tools(
+        &bin,
+        &agent_binary,
+        &["opencode", "codex-acp", "claude-agent-acp"],
+    );
     let first = project(directory.path(), "project one");
     let second = project(directory.path(), "project two");
     let log = directory.path().join("agent.log");
@@ -948,19 +955,19 @@ async fn acp_prompt_workspace_dir_drives_acp_sessions() {
     plugin
         .ok(
             "start",
-            json!({"instanceId": "opencode", "config": {"tool": "opencode", "path": bin}}),
+            json!({"instanceId": "opencode", "config": {"tool": "opencode", "path": bin.join("opencode")}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin}}),
+            json!({"instanceId": "claude", "config": {"tool": "claude-code", "path": bin.join("claude-agent-acp")}}),
         )
         .await;
     plugin
         .ok(
             "start",
-            json!({"instanceId": "codex", "config": {"tool": "codex", "path": bin}}),
+            json!({"instanceId": "codex", "config": {"tool": "codex", "path": bin.join("codex-acp")}}),
         )
         .await;
     assert_eq!(

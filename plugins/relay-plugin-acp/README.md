@@ -28,14 +28,14 @@ Relay ships no production UI. Everything below goes through the local HTTP API, 
 
 ## Configuration
 
-One instance serves one tool and its executable `PATH`. Both fields are required in the config; the `tool` schema carries the static list, so it is a dropdown before the instance exists. Startup validates the config only: no dependency probe, no authentication or workspace field, and no binary or socket needed until `options` or an action runs.
+One instance serves one tool and one absolute executable file path. Both fields are required in the config; the `tool` schema carries the static list, so it is a dropdown before the instance exists. Startup validates the config syntax only: no binary probe, no authentication or workspace field, and no executable or socket needed until `options` or an action runs.
 
 | Field | Required | Notes |
 | :--- | :--- | :--- |
 | `tool` | yes | `opencode`, `claude-code`, or `codex`. |
-| `path` | yes | User-facing `PATH`: a normal colon-separated list of absolute directories, explicitly assigned to child adapter/native processes. The only executable lookup source; no fallback to relayd's `PATH` or `$HOME`. |
+| `path` | yes | Exactly one NUL-free absolute executable file path. No directory lists, file-name requirements, default lookup, or shell expansion; child `PATH` is the executable's parent only. Replace existing directory settings with the full file path. |
 
-`path` is a literal string, not a shell expression: no `~`, `$PATH`, or expansion in the JSON value. To copy a literal list, run `echo "$PATH"` in a terminal and paste the printed directories.
+`path` is a literal path, not a shell expression: no `~`, `$PATH`, or expansion. For example, `/Users/alice/.opencode/bin/opencode`. Adapter dependencies must live in that directory or be referenced by absolute path; the plugin does not resolve command names or inherit relayd's `PATH` for child lookup.
 
 The instance and action forms follow the shared [form schema contract](../../crates/relay-sdk/docs/wire-protocol.md#form-schemas).
 
@@ -44,22 +44,22 @@ The instance also carries the optional host field `timeoutSeconds`, an integer f
 ```bash
 curl -sS -X POST http://127.0.0.1:3000/api/instances \
   -H 'content-type: application/json' \
-  -d '{"id":"acp-local","pluginId":"acp","name":"Local ACP","config":{"tool":"opencode","path":"/Users/alice/.opencode/bin:/usr/bin:/bin"},"enabled":true}'
+  -d '{"id":"acp-local","pluginId":"acp","name":"Local ACP","config":{"tool":"opencode","path":"/Users/alice/.opencode/bin/opencode"},"enabled":true}'
 ```
 
 No credentials are entered in the instance form. Workspace directories belong to individual action `params`, not to the instance. Earlier experimental instance configs are not supported.
 
 ## `acp.prompt` adapters
 
-Executable lookup searches the fixed commands below in the instance's `path` only: colon-separated absolute directories containing executable files. That `path` is explicitly assigned to every adapter and native child process; relayd's `PATH`, `$HOME` fallbacks, and shell expansion are never used.
+`acp.prompt` spawns the instance's `path` directly as the ACP adapter for the selected `tool` (OpenCode still receives `acp`); the file name is not checked. Typical adapter packages:
 
-| `tool` | Command | Install |
+| `tool` | Typical executable | Install |
 | :--- | :--- | :--- |
-| `opencode` | `opencode acp` | The local OpenCode build, verified with V2.6.7; see [sst/opencode](https://github.com/sst/opencode). |
+| `opencode` | `opencode` (spawned with `acp`) | The local OpenCode build, verified with V2.6.7; see [sst/opencode](https://github.com/sst/opencode). |
 | `claude-code` | `claude-agent-acp` | npm package `@agentclientprotocol/claude-agent-acp`; see [agentclientprotocol/claude-agent-acp](https://github.com/agentclientprotocol/claude-agent-acp). That repository lists bun and node as prerequisites. |
 | `codex` | `codex-acp` | npm package `@agentclientprotocol/codex-acp`; see [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp). |
 
-Install and sign in to the adapter yourself. The host forwards an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`); the plugin overrides `PATH` with the instance's `path` for its child processes. API key variables are not forwarded, so an adapter has to work with the login it already has.
+Install and sign in to the adapter yourself. The host forwards an allowlisted environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`), with `PATH` replaced by `path`'s parent directory. API key variables are not forwarded, so an adapter has to work with the login it already has.
 
 `acp.prompt` and the `models` option lookup use these fixed settings:
 
@@ -77,7 +77,7 @@ These are ACP session and adapter settings, not an OS sandbox. They do not suppr
 
 The `model` selector declares `x-depends-on: ["workspaceDir"]`: options read `formState.workspaceDir`, while action execution reads `params.workspaceDir`. `workspaceDir` is optional in `formState` (omitted = temporary directory); any provided value must be an existing absolute directory, canonicalized with no shell `~` expansion, and invalid input errors.
 
-`models` starts the ACP adapter from the instance's `path` once to read its catalog via `session/options` or `session/new` and never sends a prompt. A missing adapter fails this options request; it is not an execution dependency for `acp.code`, which can omit `model` or take a native model ID. An adapter that reports nothing yields `[]`.
+`models` spawns the instance's `path` as the ACP adapter to read its catalog via `session/options` or `session/new`; it never sends a prompt. A missing or non-executable file fails the options request. An adapter that reports nothing yields `[]`. Native dispatch does not require ACP support; `acp.code` can omit `model` or take a native model ID.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:3000/api/instances/acp-local/options \
@@ -153,11 +153,11 @@ Receipts:
 | `turnId` | Codex only: the initial turn. |
 | `status` | `dispatched`: the tool accepted the prompt and continues the work itself. |
 
-**OpenCode** uses the [V2 shared background service](https://opencode.ai/v2/docs/cli#background-service) over native HTTP. The plugin resolves `opencode` from the instance's `path` and finds the running service through `opencode debug paths state` and the registered `service.json`, connects only to a literal loopback HTTP address, and uses the registered credential without logging or storing it. It does not start the service or open its database. Relay must run as the same user and use the same OpenCode state directory. ⚠️ The [OpenCode V2 session HTTP API](https://opencode.ai/v2/docs/api) is experimental; its contract was checked against V2.6.7. Open the session on the same service to review its work, answer permission requests, or send follow-up messages.
+**OpenCode** uses the [V2 shared background service](https://opencode.ai/v2/docs/cli#background-service) over native HTTP. The plugin runs the instance's `path` with `debug paths state` to find the running service through the registered `service.json`, connects only to a literal loopback HTTP address, and uses the registered credential without logging or storing it. It does not start the service or open its database. Relay must run as the same user and use the same OpenCode state directory. ⚠️ The [OpenCode V2 session HTTP API](https://opencode.ai/v2/docs/api) is experimental; its contract was checked against V2.6.7. Open the session on the same service to review its work, answer permission requests, or send follow-up messages.
 
-**Claude Code** uses a version with [background sessions](https://code.claude.com/docs/en/agent-view.md#dispatch-an-agent-from-your-shell). Relay resolves `claude` from the instance's `path` and runs `claude --bg [--model <id>] -- <prompt>` in `workspaceDir` and returns the short ID from the background receipt. Open it with `claude attach <sessionId>` or find it in `claude agents`. Accept workspace trust in Claude Code before dispatching. The positional prompt can appear in the process list; keep secrets out of it. `model` accepts a native model ID; the optional `claude-agent-acp` adapter from the instance's `path` supplies `models` choices but is not needed to dispatch.
+**Claude Code** uses a version with [background sessions](https://code.claude.com/docs/en/agent-view.md#dispatch-an-agent-from-your-shell). Relay runs the instance's `path` with `--bg [--model <id>] -- <prompt>` in `workspaceDir` and returns the short ID from the background receipt. Open it with `claude attach <sessionId>` or find it in `claude agents`. Accept workspace trust in Claude Code before dispatching. The positional prompt can appear in the process list; keep secrets out of it. `model` accepts a native model ID. When the ACP adapter and native CLI are different executables, use separate instances or one executable that supports both; a native-only Claude instance supplies no ACP `models` choices, so pass a native model ID or omit `model`.
 
-**Codex** uses the [App Server](https://learn.chatgpt.com/docs/app-server) on the default Unix socket, `$HOME/.codex/app-server-control/app-server-control.sock`. The instance `path` is required by the schema, but this socket branch neither resolves `codex` nor passes `path` to the existing server: an external operator starts the server with `codex app-server --listen unix://` in a separate terminal (⚠️ upstream docs mark the App Server listening transport experimental), and Relay and the native client must use that same server and OS user. The `codex` commands below are for the operator's native client: connect with `codex --remote unix:// agents` or open the specific thread with `codex --remote unix:// resume <sessionId>`. An explicit `model` must be in the App Server's `model/list` catalog. Relay does not respond to approval requests. Some managed approvals require a compatible native client to be connected when they are requested.
+**Codex** uses the [App Server](https://learn.chatgpt.com/docs/app-server) on the default Unix socket, `$HOME/.codex/app-server-control/app-server-control.sock`. The instance `path` is required by the schema, but native dispatch connects to the socket without launching a process. Start the server with `codex app-server --listen unix://` in a separate terminal (⚠️ upstream docs mark the App Server listening transport experimental). Relay and the native client must use the same server and OS user. Connect with `codex --remote unix:// agents` or open the specific thread with `codex --remote unix:// resume <sessionId>`. An explicit `model` must be in the App Server's `model/list` catalog. Relay does not respond to approval requests. Some managed approvals require a compatible native client to be connected when they are requested.
 
 - `dispatched` means only that the tool accepted the prompt. The agent keeps working in its native session after Relay returns.
 - Relay adds no handoff gate: following workflow steps can advance immediately after dispatch. `acp.code` does not wait for or collect a final reply, native output, or review.
@@ -226,11 +226,11 @@ curl -sS http://127.0.0.1:3000/api/runs
 
 ## Limits and safety
 
-🔒 The prompt text goes to the chosen adapter or native tool and to its provider, and Relay persists the prompt in the run document. Keep secrets out of prompts. With `acp.code` on `claude-code`, the prompt is passed to `claude --bg` as a positional argument and can briefly appear in the process list.
+🔒 The prompt text goes to the chosen adapter or native tool and to its provider, and Relay persists the prompt in the run document. Keep secrets out of prompts. With `acp.code` on `claude-code`, the prompt is passed to the instance's executable with `--bg` as a positional argument and can briefly appear in the process list.
 
 🔒 Only use trusted executables, projects, and workflow inputs. Relay adds no OS sandbox: an ACP adapter runs as your user, and `acp.code` runs under the native tool's own permissions. `workspaceDir` selects the project, not the boundaries of file access. ACP guards limit what the adapter loads or may run, but cannot compensate for untrusted projects or global/managed tool configuration. Review native tool permissions before enabling a code workflow.
 
-- The tool of an instance is one of three fixed ids. Executable lookup uses only those fixed commands in the instance's `path` (colon-separated absolute directories, executable files), explicitly assigned to child processes; put only trusted directories in `path`.
+- The tool of an instance is one of three fixed ids; `path` is one trusted NUL-free absolute executable file, spawned directly.
 - `acp.prompt` starts its adapter in an empty temporary directory and passes any `workspaceDir` only as ACP `session/new` / `session/options` `cwd`; ACP permission requests are rejected, and the settings above scope the adapter session, not the OS. `acp.code` uses the `workspaceDir` from action params with the native configuration of the tool.
 
 ## Reference

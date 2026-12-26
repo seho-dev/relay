@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::{
     collections::{hash_map::Entry, HashMap},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::Duration,
 };
@@ -31,8 +31,6 @@ fn valid_model_id(id: &str) -> bool {
 
 struct Tool {
     id: &'static str,
-    label: &'static str,
-    adapter_command: &'static str,
     args: &'static [&'static str],
     env: &'static [(&'static str, &'static str)],
 }
@@ -40,22 +38,16 @@ struct Tool {
 const TOOLS: [Tool; 3] = [
     Tool {
         id: "claude-code",
-        label: "Claude Code",
-        adapter_command: "claude-agent-acp",
         args: &[],
         env: &[],
     },
     Tool {
         id: "codex",
-        label: "Codex",
-        adapter_command: "codex-acp",
         args: &[],
         env: &[("INITIAL_AGENT_MODE", "read-only")],
     },
     Tool {
         id: "opencode",
-        label: "OpenCode",
-        adapter_command: "opencode",
         args: &["acp"],
         env: &[
             ("OPENCODE_DB", ":memory:"),
@@ -184,23 +176,24 @@ fn workspace_dir(value: Option<&Value>) -> Result<Option<String>> {
 #[derive(Clone)]
 struct Instance {
     tool: &'static Tool,
-    path: String,
+    path: PathBuf,
     timeout_seconds: Option<u64>,
 }
 
 impl Instance {
-    fn command(&self, name: &str) -> Result<Command> {
-        let executable = std::env::split_paths(&self.path)
-            .map(|dir| dir.join(name))
-            .find(|path| is_executable(path))
-            .with_context(|| {
-                format!(
-                    "{} requires `{name}` in an absolute directory in the instance PATH",
-                    self.tool.label
-                )
-            })?;
-        let mut command = Command::new(executable);
-        command.env("PATH", &self.path);
+    fn command(&self) -> Result<Command> {
+        ensure!(
+            is_executable(&self.path),
+            "ACP instance path must point to an executable file"
+        );
+        let directory = self
+            .path
+            .parent()
+            .context("ACP executable path has no parent directory")?;
+        let child_path = std::env::join_paths([directory])
+            .context("ACP executable directory cannot be used as a single PATH entry")?;
+        let mut command = Command::new(&self.path);
+        command.env("PATH", child_path);
         Ok(command)
     }
 
@@ -247,7 +240,7 @@ impl PluginHandler for AcpPlugin {
                 "type":"object","additionalProperties":false,
                 "properties":{
                     "tool":{"type":"string","title":"Tool","enum":TOOLS.map(|tool| tool.id)},
-                    "path":{"type":"string","title":"PATH","minLength":1}
+                    "path":{"type":"string","title":"Executable path","minLength":1}
                 },
                 "required":["tool","path"]
             }),
@@ -278,20 +271,17 @@ impl PluginHandler for AcpPlugin {
         let tool = Tool::get(&config.tool)?;
         ensure!(
             !config.path.contains('\0'),
-            "ACP instance PATH must not contain NUL"
+            "ACP instance path must not contain NUL"
         );
-        ensure!(
-            !config.path.is_empty()
-                && std::env::split_paths(&config.path).all(|dir| dir.is_absolute()),
-            "ACP instance PATH must contain only nonempty absolute entries"
-        );
+        let path = PathBuf::from(config.path);
+        ensure!(path.is_absolute(), "ACP instance path must be absolute");
         let mut instances = self.instances.lock().unwrap();
         let Entry::Vacant(entry) = instances.entry(id.into()) else {
             bail!("instance already running");
         };
         entry.insert(Instance {
             tool,
-            path: config.path,
+            path,
             timeout_seconds,
         });
         Ok(())
@@ -318,7 +308,7 @@ impl PluginHandler for AcpPlugin {
             .try_acquire()
             .context("ACP is busy; try again when a request finishes")?;
         let budget = instance.budget();
-        let command = instance.command(tool.adapter_command)?;
+        let command = instance.command()?;
         Ok(acp::models(tool, command, budget, workspace.as_deref())
             .await?
             .into_iter()
@@ -369,11 +359,10 @@ impl PluginHandler for AcpPlugin {
         if let Some(workspace) = code_workspace {
             let output = match tool.id {
                 "opencode" => {
-                    opencode::dispatch(instance.command("opencode")?, budget, workspace, params)
-                        .await?
+                    opencode::dispatch(instance.command()?, budget, workspace, params).await?
                 }
                 "claude-code" => {
-                    claude::dispatch(instance.command("claude")?, budget, workspace, params).await?
+                    claude::dispatch(instance.command()?, budget, workspace, params).await?
                 }
                 "codex" => codex::dispatch(budget, workspace, params).await?,
                 _ => bail!("unsupported code tool"),
@@ -385,7 +374,7 @@ impl PluginHandler for AcpPlugin {
         }
         let reply = acp::prompt(
             tool,
-            instance.command(tool.adapter_command)?,
+            instance.command()?,
             budget,
             workspace.as_deref(),
             params.model.as_deref(),
