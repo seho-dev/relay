@@ -1,7 +1,7 @@
 ---
 description: Define project-wide frontend testing methodology for planning, writing, refactoring, and reviewing component, logic, util, and integration tests. Use when adding new frontend tests, reducing brittle assertions, splitting oversized specs, deciding mock boundaries, designing reusable test helpers, or reviewing test quality in product code.
 mode: subagent
-model: main/mini
+model: main/mini#xhigh
 permissions:
   - action: "*"
     resource: "*"
