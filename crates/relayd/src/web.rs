@@ -12,7 +12,7 @@ use poem::{
     post,
     web::{
         websocket::{Message, WebSocket},
-        Data, Json, Path,
+        Data, Json, Path, Query,
     },
     Body, EndpointExt, IntoResponse, Request, Response, Route,
 };
@@ -29,6 +29,30 @@ fn api<T>(result: anyhow::Result<T>) -> poem::Result<Json<T>> {
     result
         .map(Json)
         .map_err(|e| poem::Error::from_string(e.to_string(), StatusCode::BAD_REQUEST))
+}
+
+#[derive(Deserialize)]
+struct VersionQuery {
+    requirement: String,
+}
+
+#[handler]
+async fn version(Query(query): Query<VersionQuery>) -> poem::Result<Response> {
+    let requirement = semver::VersionReq::parse(&query.requirement).map_err(|_| {
+        poem::Error::from_string("Invalid version requirement", StatusCode::BAD_REQUEST)
+    })?;
+    let version = semver::Version::parse(env!("CARGO_PKG_VERSION"))
+        .expect("Cargo package version must be valid SemVer");
+    let mut response = Json(json!({
+        "compatible": requirement.matches(&version),
+        "version": version.to_string(),
+    }))
+    .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 #[handler]
@@ -306,6 +330,7 @@ async fn static_asset(Path(path): Path<String>) -> poem::Result<Response> {
 
 pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
     Route::new()
+        .at("/api/version", get(version))
         .at("/api/plugins", get(plugins))
         .at("/api/plugin-states", get(plugin_states))
         .at("/api/plugin-installations", get(plugin_installations))

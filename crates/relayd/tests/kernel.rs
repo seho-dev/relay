@@ -7,6 +7,35 @@ use relayd::{model::*, Kernel};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
 
+#[tokio::test]
+async fn version_endpoint_checks_the_client_requirement() {
+    use poem::http::StatusCode;
+
+    let directory = tempfile::tempdir().unwrap();
+    let kernel = Kernel::open(directory.path(), &directory.path().join("plugins"))
+        .await
+        .unwrap();
+    let client = TestClient::new(relayd::web::app(kernel));
+    for (url, compatible) in [
+        ("/api/version?requirement=%3E%3D0.0.0", true),
+        ("/api/version?requirement=%3C0.0.0", false),
+    ] {
+        let response = client.get(url).send().await;
+        response.assert_status_is_ok();
+        response.assert_header("cache-control", "no-store");
+        response
+            .assert_json(json!({"version": env!("CARGO_PKG_VERSION"), "compatible": compatible}))
+            .await;
+    }
+    for url in ["/api/version", "/api/version?requirement=invalid"] {
+        client
+            .get(url)
+            .send()
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+}
+
 fn fixture_binary() -> std::path::PathBuf {
     static BINARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     BINARY

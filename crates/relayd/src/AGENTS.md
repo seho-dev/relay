@@ -44,6 +44,7 @@ crates/relayd/src/
 - **Operations**: Run instance save, delete, and toggle, and run start, resume, and quick action inside `operations::Operations::run`.
 - **Installations**: Use `operations::Operations::run` for disk mutations and the instance lock for the removal check.
 - **Secrets**: Encrypt only schema fields marked `x-widget: secret`, and redact them before returning configuration.
+- **App compatibility**: `GET /api/version?requirement=<Cargo SemVer requirement>` returns the running daemon's `version` and a `compatible` boolean. Missing or invalid requirements return 400.
 
 ## Docs index
 
