@@ -289,6 +289,131 @@ async fn wait_terminal_run(kernel: &Arc<Kernel>, id: &str) -> Run {
 }
 
 #[tokio::test]
+async fn step_when_false_policy() {
+    struct Case {
+        name: &'static str,
+        when: &'static str,
+        when_false: Option<&'static str>,
+        params: Value,
+        status: RunStatus,
+        step_status: StepStatus,
+        cursor: usize,
+        steps: usize,
+        consume_dispatches: usize,
+        resume: bool,
+    }
+    let cases = [
+        Case {
+            name: "stop_false",
+            when: r#"(trigger["text"] == "hello") and (trigger["count"] == 9)"#,
+            when_false: Some("stop"),
+            params: json!({"message":"{{ absent.value }}"}),
+            status: RunStatus::Filtered,
+            step_status: StepStatus::Skipped,
+            cursor: 2,
+            steps: 2,
+            consume_dispatches: 0,
+            resume: false,
+        },
+        Case {
+            name: "skip_explicit_false",
+            when: r#"(trigger["text"] == "hello") and (trigger["count"] == 9)"#,
+            when_false: Some("skip"),
+            params: json!({"message":"{{ absent.value }}"}),
+            status: RunStatus::WaitingApproval,
+            step_status: StepStatus::Skipped,
+            cursor: 2,
+            steps: 2,
+            consume_dispatches: 0,
+            resume: false,
+        },
+        Case {
+            name: "stop_true",
+            when: r#"(trigger["text"] == "hello") and (trigger["count"] == 7)"#,
+            when_false: Some("stop"),
+            params: json!({"message":"allowed"}),
+            status: RunStatus::WaitingApproval,
+            step_status: StepStatus::Completed,
+            cursor: 2,
+            steps: 2,
+            consume_dispatches: 1,
+            resume: true,
+        },
+        Case {
+            name: "undefined_condition",
+            when: r#"trigger["missing"]"#,
+            when_false: Some("stop"),
+            params: json!({"message":"allowed"}),
+            status: RunStatus::Failed,
+            step_status: StepStatus::Failed,
+            cursor: 1,
+            steps: 2,
+            consume_dispatches: 0,
+            resume: false,
+        },
+        Case {
+            name: "invalid_condition",
+            when: "{{ 1 + }}",
+            when_false: None,
+            params: json!({"message":"allowed"}),
+            status: RunStatus::Failed,
+            step_status: StepStatus::Failed,
+            cursor: 1,
+            steps: 2,
+            consume_dispatches: 0,
+            resume: false,
+        },
+    ];
+    for case in cases {
+        let (_directory, kernel, _) = setup().await;
+        let mut definition = serde_json::to_value(workflow()).unwrap();
+        definition["id"] = json!(case.name);
+        definition["steps"][1]["when"] = json!(case.when);
+        definition["steps"][1]["params"] = case.params;
+        if let Some(policy) = case.when_false {
+            definition["steps"][1]["whenFalse"] = json!(policy);
+        }
+        let flow: Workflow = serde_json::from_value(definition).unwrap();
+        kernel.save_workflow(flow, true).unwrap();
+        let run = kernel
+            .start_run(case.name, json!({"text":"hello","count":7}))
+            .await
+            .unwrap();
+        let persisted = kernel.run(&run.id).unwrap();
+        assert_eq!(persisted.status, case.status, "{}", case.name);
+        assert_eq!(persisted.cursor, case.cursor, "{}", case.name);
+        assert_eq!(persisted.steps.len(), case.steps, "{}", case.name);
+        assert_eq!(persisted.steps[1].status, case.step_status, "{}", case.name);
+        assert_eq!(
+            persisted
+                .logs
+                .iter()
+                .filter(|log| log.contains("demo.consume started"))
+                .count(),
+            case.consume_dispatches,
+            "{}",
+            case.name
+        );
+        if case.status == RunStatus::Filtered {
+            assert!(persisted.steps[1].execution_id.is_none());
+            assert_eq!(persisted.steps[1].resolved_config, Value::Null);
+            assert_eq!(persisted.steps[1].output, Value::Null);
+            assert_eq!(persisted.resolved_config, None);
+            assert_eq!(persisted.artifacts.len(), 1);
+            assert!(kernel.resume(&run.id, "consume", "all").await.is_err());
+        }
+        if case.status == RunStatus::Failed {
+            assert!(persisted.error.is_some(), "{}", case.name);
+        }
+        if case.resume {
+            let resumed = kernel.resume(&run.id, "consume", "all").await.unwrap();
+            assert_eq!(resumed.status, RunStatus::Completed);
+            assert_eq!(resumed.cursor, 4);
+        }
+    }
+}
+
+#[tokio::test]
 async fn instances_encryption_reload_and_options() {
     let (directory, kernel, _) = setup().await;
     let instances = kernel.instances().unwrap();

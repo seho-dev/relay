@@ -20,7 +20,7 @@ A run document is rewritten as a whole on every transition, and every accepted l
 
 | Scope | Values |
 | :--- | :--- |
-| Run | `running`, `waiting_approval`, `completed`, `failed`, `unknown`, `archived` |
+| Run | `running`, `waiting_approval`, `completed`, `filtered`, `failed`, `unknown`, `archived` |
 | Step | `running`, `completed`, `skipped`, `failed`, `unknown` |
 | Quick action | `running`, `completed`, `failed`, `unknown` |
 
@@ -58,7 +58,11 @@ Nothing is re-dispatched, so reopening never resumes an in-flight action.
 ## Steps, conditions, and manual gates
 
 - Steps run in order and `cursor` is the index of the next step.
-- A step with a `when` expression is skipped when the expression evaluates false, and the step is recorded as `skipped`.
+- `when` is an optional MiniJinja expression string evaluated by the daemon with strict undefined behavior before parameter resolution or the approval pause. Absent or true proceeds; an evaluation error fails the run.
+- When `when` evaluates false, the optional `whenFalse` field decides the outcome:
+  - `skip` (default): record the step as `skipped` and continue with the next step. This is the behavior when `whenFalse` is omitted.
+  - `stop`: record the current step as `skipped`, set the run status to `filtered`, and stop without executing remaining workflow steps. No failure is recorded and already completed steps are not undone; the historical run remains in `runs`.
+- `whenFalse` has no effect when `when` is absent or evaluates true.
 - Parameters are resolved with strict minijinja when the step is reached. A value that is exactly one `{{ ... }}` expression must evaluate to a defined value; undefined names are an error.
 - A manual step pauses the run in `waiting_approval`. The evaluated configuration is persisted before the pause, so the approver sees what would run.
 - `draft` replaces the resolved configuration of the current manual step and changes nothing else.

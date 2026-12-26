@@ -1,7 +1,7 @@
 use super::{
     model::{
         Event, EventKind, ExecutionMode, QuickActionRecord, QuickActionStatus, Run, RunStatus,
-        StepResult, StepStatus,
+        StepResult, StepStatus, WhenFalse,
     },
     template, Kernel,
 };
@@ -244,6 +244,10 @@ impl Kernel {
                             output: Value::Null,
                         });
                         run.cursor += 1;
+                        if step.when_false == WhenFalse::Stop {
+                            run.status = RunStatus::Filtered;
+                            return Ok(());
+                        }
                         self.persist(run)?;
                         continue;
                     }
