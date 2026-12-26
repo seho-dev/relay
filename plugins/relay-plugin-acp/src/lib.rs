@@ -6,8 +6,8 @@ mod opencode;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use async_trait::async_trait;
 use relay_sdk::{
-    ActionDef, ExecuteContext, ExecuteOutput, PluginHandler, PluginManifest, SelectOption,
-    TriggerEmitter, DEFAULT_RPC_TIMEOUT_SECONDS, PROTOCOL_VERSION,
+    ActionDef, ExecuteContext, ExecuteOutput, PluginHandler, PluginManifest, PluginType,
+    SelectOption, TriggerEmitter, DEFAULT_RPC_TIMEOUT_SECONDS, PROTOCOL_VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -241,6 +241,7 @@ impl PluginHandler for AcpPlugin {
             id: "acp".into(),
             protocol_version: PROTOCOL_VERSION,
             host_version: "^0.1".into(),
+            r#type: Some(PluginType::Ai),
             name: "Local ACP".into(),
             config_schema: json!({
                 "type":"object","additionalProperties":false,

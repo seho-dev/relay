@@ -537,6 +537,39 @@ mod wire_tests {
         );
     }
 
+    #[test]
+    fn plugin_manifest_type_is_optional_ai_only() {
+        use serde_json::json;
+        let mut payload = json!({
+            "id": "acp",
+            "protocolVersion": 1,
+            "hostVersion": "^0.1",
+            "name": "ACP",
+            "configSchema": {},
+            "triggers": [],
+            "actions": [],
+            "quickActions": [],
+        });
+        let parsed: PluginManifest = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(parsed.r#type, None);
+        assert_eq!(serde_json::to_value(&parsed).unwrap()["type"], json!(null));
+
+        payload["type"] = json!(null);
+        let parsed: PluginManifest = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(parsed.r#type, None);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), payload);
+
+        payload["type"] = json!("ai");
+        let parsed: PluginManifest = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(parsed.r#type, Some(PluginType::Ai));
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), payload);
+
+        for invalid in [json!("other"), json!({"ai": null})] {
+            payload["type"] = invalid;
+            assert!(serde_json::from_value::<PluginManifest>(payload.clone()).is_err());
+        }
+    }
+
     #[tokio::test]
     async fn bounded_frames_and_envelope() {
         assert!(read_message(&mut tokio::io::BufReader::new(
@@ -571,11 +604,29 @@ pub struct PluginManifest {
     pub id: String,
     pub protocol_version: u32,
     pub host_version: String,
+    #[serde(rename = "type", default)]
+    pub r#type: Option<PluginType>,
     pub name: String,
     pub config_schema: Value,
     pub triggers: Vec<TriggerDef>,
     pub actions: Vec<ActionDef>,
     pub quick_actions: Vec<QuickActionDef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginType {
+    Ai,
+}
+
+impl<'de> Deserialize<'de> for PluginType {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "ai" => Ok(Self::Ai),
+            _ => Err(serde::de::Error::unknown_variant(&value, &["ai"])),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -45,6 +45,7 @@ export interface PluginManifest {
   id: string;
   protocolVersion: number;
   hostVersion: string;
+  type: "ai" | null;
   name: string;
   configSchema: JsonSchema;
   triggers: TriggerDef[];

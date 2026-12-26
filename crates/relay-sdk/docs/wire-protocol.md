@@ -32,6 +32,7 @@ The `handshake` result is the plugin manifest:
 | `id` | Plugin id. It must equal the descriptor `id`. |
 | `protocolVersion` | Always `1` for this protocol version. |
 | `hostVersion` | `semver` range of hosts the plugin supports. It must equal the descriptor `hostVersion` string. |
+| `type` | Optional descriptive plugin-level classification: JSON string `"ai"` or `null`. Omission is accepted as `null` for legacy responses and offline cache; ACP advertises `"ai"`, other plugins are unclassified. Metadata only: not a `plugin.json` field or compatibility check; `GET /api/plugins` returns the same value with no behavior or UI change. |
 | `name` | Display name. |
 | `configSchema` | JSON Schema of the instance configuration. A field marked `x-widget: secret` is encrypted by the host at rest. |
 | `triggers` | `{id, name}` list. |

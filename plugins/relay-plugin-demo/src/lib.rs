@@ -43,6 +43,7 @@ impl PluginHandler for DemoPlugin {
             id: "demo".into(),
             protocol_version: PROTOCOL_VERSION,
             host_version: "^0.1".into(),
+            r#type: None,
             name: "Demo".into(),
             config_schema: json!({"type":"object","properties":{
                 "name":{"type":"string","title":"Name","x-widget":"text"},

@@ -15,6 +15,7 @@ function fixtures() {
       id: "demo",
       protocolVersion: 1,
       hostVersion: "^0.1",
+      type: null,
       name: "Demo",
       configSchema: {
         type: "object",
@@ -75,6 +76,7 @@ function fixtures() {
       id: "mattermost",
       protocolVersion: 1,
       hostVersion: "^0.1",
+      type: null,
       name: "Mattermost",
       configSchema: {
         type: "object",

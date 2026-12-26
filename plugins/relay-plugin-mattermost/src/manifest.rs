@@ -5,6 +5,7 @@ pub(super) fn describe() -> PluginManifest {
     PluginManifest {
         id: "mattermost".into(), protocol_version: PROTOCOL_VERSION,
         host_version: "^0.1".into(), name: "Mattermost".into(),
+        r#type: None,
         config_schema: json!({"type":"object","additionalProperties":false,
             "properties": {
                 "baseUrl":{"type":"string","title":"Mattermost base URL","format":"uri"},

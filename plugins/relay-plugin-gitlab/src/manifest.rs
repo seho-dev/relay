@@ -34,6 +34,7 @@ pub(super) fn describe() -> PluginManifest {
         id: "gitlab".into(),
         protocol_version: PROTOCOL_VERSION,
         host_version: "^0.1".into(),
+        r#type: None,
         name: "GitLab".into(),
         config_schema: json!({"type":"object","additionalProperties":false,"properties":{
             "baseUrl":{"type":"string","title":"GitLab origin / relative installation root","default":"https://gitlab.com"},

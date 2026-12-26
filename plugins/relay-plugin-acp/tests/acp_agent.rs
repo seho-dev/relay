@@ -190,6 +190,7 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
         )
         .await;
     assert_eq!(manifest["id"], "acp");
+    assert_eq!(manifest["type"], "ai");
     assert_eq!(manifest["hostVersion"], "^0.1");
     assert_eq!(manifest["actions"][0]["id"], "acp.prompt");
     assert_eq!(
