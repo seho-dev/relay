@@ -46,33 +46,60 @@ impl PluginHandler for DemoPlugin {
             r#type: None,
             name: "Demo".into(),
             config_schema: json!({"type":"object","properties":{
-                "name":{"type":"string","title":"Name","x-widget":"text"},
-                "token":{"type":"string","title":"Token","x-widget":"secret"},
-                "prefix":{"type":"string","title":"Option prefix","x-widget":"text"},
-                "choice":{"type":"string","title":"Choice","x-widget":"select","x-options-source":"choices","x-depends-on":["prefix"]},
-                "autoPing":{"type":"boolean","title":"Emit one ping"},
-                "pingDelayMs":{"type":"integer","minimum":0}
+                "name":{"type":"string","title":"Name","x-widget":"text",
+                        "description":"Name included in generated items and used as the dynamic choice value."},
+                "token":{"type":"string","title":"Token","x-widget":"secret",
+                         "description":"Sample secret value. The demo does not use it for authentication."},
+                "prefix":{"type":"string","title":"Option prefix","x-widget":"text",
+                          "description":"Text to prepend to the dynamic choice label, without changing its value."},
+                "choice":{"type":"string","title":"Choice","x-widget":"select","x-options-source":"choices","x-depends-on":["prefix"],
+                          "description":"Sample selection whose value is the instance's configured name."},
+                "autoPing":{"type":"boolean","title":"Emit one ping",
+                            "description":"Emit one demo.ping event after the instance starts."},
+                "pingDelayMs":{"type":"integer","minimum":0,
+                               "description":"Delay in milliseconds before the automatic ping. Defaults to 100 ms."}
             },"required":["name","token"]}),
             triggers: vec![TriggerDef {
                 id: "demo.ping".into(),
                 name: "Ping".into(),
+                output_schema: None,
             }],
             actions: vec![
                 ActionDef {
                     id: "demo.produce".into(),
                     name: "Produce".into(),
-                    schema: json!({"type":"object","properties":{"text":{"type":"string"},"count":{"type":"integer"}}}),
+                    schema: json!({"type":"object","properties":{
+                        "text":{"type":"string","description":"Text to include in the generated output."},
+                        "count":{"type":"integer","description":"Integer to include in the generated output."}
+                    }}),
+                    output_schema: Some(json!({"type":"object","properties":{
+                        "instance":{"type":"string","title":"Instance name",
+                                    "description":"Configured name of the instance that generated the item."},
+                        "params":{"type":"object","title":"Parameters","description":"Parameters supplied to the action.","properties":{
+                            "text":{"type":"string","title":"Text","description":"Text supplied to the action."},
+                            "count":{"type":"integer","title":"Count","description":"Count supplied to the action."}
+                        }}
+                    }})),
                 },
                 ActionDef {
                     id: "demo.consume".into(),
                     name: "Consume".into(),
-                    schema: json!({"type":"object","properties":{"message":{"type":"string"},"item":{"type":"object"}}}),
+                    schema: json!({"type":"object","properties":{
+                        "message":{"type":"string","description":"Message to echo in the action output."},
+                        "item":{"type":"object","description":"Object to echo in the action output."}
+                    }}),
+                    output_schema: Some(json!({"type":"object","properties":{
+                        "message":{"type":"string","title":"Message","description":"Message echoed from the action input."},
+                        "item":{"type":"object","title":"Item","description":"Object echoed from the action input."}
+                    }})),
                 },
             ],
             quick_actions: vec![QuickActionDef {
                 id: "demo.quick_note".into(),
                 name: "Add note".into(),
-                schema: json!({"type":"object","properties":{"note":{"type":"string"}},"required":["note"]}),
+                schema: json!({"type":"object","properties":{
+                    "note":{"type":"string","description":"Note text to echo when a demo item artifact is available."}
+                },"required":["note"]}),
                 requires: vec!["demo.item".into()],
             }],
         }

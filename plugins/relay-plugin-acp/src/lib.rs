@@ -145,10 +145,29 @@ fn prompt_action(id: &str, name: &str, required: &[&str]) -> ActionDef {
             "type":"object","additionalProperties":false,
             "properties":{
                 "model":{"type":"string","title":"Model","minLength":1,"maxLength":MAX_MODEL_BYTES,
-                         "x-widget":"select","x-options-source":MODELS,"x-depends-on":["workspaceDir"]},
-                "workspaceDir":{"type":"string","title":"Workspace directory","minLength":1},
-                "prompt":{"type":"string","title":"Prompt","minLength":1,"maxLength":MAX_PROMPT_BYTES}
+                         "x-widget":"select","x-options-source":MODELS,"x-depends-on":["workspaceDir"],
+                         "description":"Model ID to request. Omit to use the tool's default."},
+                "workspaceDir":{"type":"string","title":"Workspace directory","minLength":1,
+                                "description":"Absolute path to an existing directory to use as the agent's workspace."},
+                "prompt":{"type":"string","title":"Prompt","minLength":1,"maxLength":MAX_PROMPT_BYTES,
+                          "description":"Instructions to send to the agent."}
             },"required":required
+        }),
+        output_schema: Some(if id == CODE {
+            json!({"type":"object","properties":{
+                "tool":{"type":"string","title":"Tool","description":"Native tool that accepted the coding task."},
+                "workspaceDir":{"type":"string","title":"Workspace directory",
+                                "description":"Canonical absolute path to the project directory used for the task."},
+                "sessionId":{"type":"string","title":"Session ID",
+                              "description":"ID of the native session or thread handling the task."},
+                "status":{"type":"string","title":"Status",
+                           "description":"A status of dispatched means the tool accepted the task, not that it finished."}
+            }})
+        } else {
+            json!({"type":"object","properties":{
+                "text":{"type":"string","title":"Reply text","description":"Agent's reply text from the completed ACP turn."},
+                "tool":{"type":"string","title":"Tool","description":"Tool whose ACP adapter returned the reply."}
+            }})
         }),
     }
 }
@@ -239,8 +258,10 @@ impl PluginHandler for AcpPlugin {
             config_schema: json!({
                 "type":"object","additionalProperties":false,
                 "properties":{
-                    "tool":{"type":"string","title":"Tool","enum":TOOLS.map(|tool| tool.id)},
-                    "path":{"type":"string","title":"Executable path","minLength":1}
+                    "tool":{"type":"string","title":"Tool","enum":TOOLS.map(|tool| tool.id),
+                            "description":"Local agent tool to use for this instance."},
+                    "path":{"type":"string","title":"Executable path","minLength":1,
+                            "description":"Absolute path to the tool's local executable file."}
                 },
                 "required":["tool","path"]
             }),

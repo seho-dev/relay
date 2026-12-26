@@ -785,11 +785,38 @@ async fn http_and_real_websocket() {
             .await
             .assert_status(poem::http::StatusCode::NOT_FOUND);
     }
-    client
+    let plugins: Vec<Value> = client
         .get("/api/plugins")
         .send()
         .await
-        .assert_status_is_ok();
+        .0
+        .into_body()
+        .into_json()
+        .await
+        .unwrap();
+    let demo = plugins.iter().find(|plugin| plugin["id"] == "demo").unwrap();
+    let produce = demo["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|action| action["id"] == "demo.produce")
+        .unwrap();
+    assert_eq!(
+        produce["schema"]["properties"]["text"]["description"],
+        "Text to include in the generated output."
+    );
+    assert_eq!(
+        produce["outputSchema"]["properties"]["params"]["properties"]["text"]["description"],
+        "Text supplied to the action."
+    );
+    // Descriptions are optional: a schema without them still deserializes as is.
+    let legacy: relay_sdk::ActionDef = serde_json::from_value(json!({
+        "id":"legacy","name":"Legacy","schema":{"type":"object","properties":{"x":{"type":"string"}}}
+    }))
+    .unwrap();
+    assert!(legacy.output_schema.is_none());
+    assert!(legacy.schema["properties"]["x"].get("description").is_none());
+    assert!(demo["triggers"][0].get("outputSchema").is_none());
     let body = client
         .get("/api/instances")
         .send()

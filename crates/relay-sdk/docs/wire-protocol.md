@@ -35,9 +35,17 @@ The `handshake` result is the plugin manifest:
 | `type` | Optional descriptive plugin-level classification: JSON string `"ai"` or `null`. Omission is accepted as `null` for legacy responses and offline cache; ACP advertises `"ai"`, other plugins are unclassified. Metadata only: not a `plugin.json` field or compatibility check; `GET /api/plugins` returns the same value with no behavior or UI change. |
 | `name` | Display name. |
 | `configSchema` | JSON Schema of the instance configuration. A field marked `x-widget: secret` is encrypted by the host at rest. |
-| `triggers` | `{id, name}` list. |
-| `actions` | `{id, name, schema}` list; the schema validates the Action parameters. |
+| `triggers` | `{id, name, outputSchema?}` list; `outputSchema` describes the trigger payload. |
+| `actions` | `{id, name, schema, outputSchema?}` list; `schema` validates the Action parameters, `outputSchema` describes the Action output. |
 | `quickActions` | `{id, name, schema, requires}` list; `requires` names the artifact types the Action needs. |
+
+### Output schemas
+
+`triggers[].outputSchema` and `actions[].outputSchema` are optional descriptive schemas of the actual trigger payload and Action `output` shape, for a generic variable picker. Use the JSON Schema subset relevant to data shape: `type`, `title`, `description`, `properties`, and `items`. The root matches the value the plugin actually emits: an object with `properties` for named keys, or an array with `items` for a list (for example `mattermost.list_team_channels` declares an array of channel objects); nested objects and arrays use `properties` and `items` as needed.
+
+`description` is an optional plain-text JSON Schema string on any form or output schema node, including the root, nested properties, and array items. It provides help text distinct from the `title` label and does not affect submitted values, runtime payloads, or validation. Maintained plugins write descriptions in English; the host does not enforce a language. `GET /api/plugins` returns the annotation unchanged.
+
+A plugin may declare only the keys it knows; undeclared keys are allowed. The host does not validate runtime trigger payloads or Action outputs against `outputSchema`, and it does not infer missing declarations. `actions[].schema` remains the input parameter schema validated when a step runs. Omitting `outputSchema` is valid for legacy manifests.
 
 ## Form schemas
 
@@ -57,7 +65,7 @@ Allow templates in workflow step parameters even when their string representatio
 
 - The root is `type: "object"` with `properties`; `required` lists the keys that must be present.
 - Prefer `additionalProperties: false` for fixed fields. If omitted, extra keys are allowed, as in Demo's configuration; they do not generate controls.
-- `title` is the field label. Without it, the renderer falls back to the property key.
+- `title` is the field label. Without it, the renderer falls back to the property key. A renderer can show optional [`description`](#output-schemas) help text when present and display the field normally when absent.
 - `default` can prefill a new form. The host does not inject it, and it does not satisfy `required` unless the value is submitted.
 - A `boolean` is a checkbox, an `integer` a number input, and a `string` a text input, or a select when it has `enum`.
 - The supported `x-widget` overrides are `text` for a text input, `secret` for a masked input, and `select` for a static `enum` or a dynamic `x-options-source`.

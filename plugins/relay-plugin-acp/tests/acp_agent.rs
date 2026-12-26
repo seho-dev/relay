@@ -212,7 +212,8 @@ async fn acp_plugin_drives_a_local_agent_over_stdio() {
     assert_eq!(config_props.len(), 2);
     assert_eq!(
         config_props["path"],
-        json!({"type":"string","title":"Executable path","minLength":1})
+        json!({"type":"string","title":"Executable path","minLength":1,
+               "description":"Absolute path to the tool's local executable file."})
     );
     let mut tools: Vec<&str> = config_props["tool"]["enum"]
         .as_array()

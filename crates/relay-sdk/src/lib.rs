@@ -633,6 +633,9 @@ impl<'de> Deserialize<'de> for PluginType {
 pub struct TriggerDef {
     pub id: String,
     pub name: String,
+    /// Optional description of fields in the trigger payload, not a validator.
+    #[serde(rename = "outputSchema", default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -640,6 +643,9 @@ pub struct ActionDef {
     pub id: String,
     pub name: String,
     pub schema: Value,
+    /// Optional description of fields in `ExecuteOutput::output`, not a validator.
+    #[serde(rename = "outputSchema", default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
