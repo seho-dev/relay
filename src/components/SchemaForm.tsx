@@ -166,6 +166,8 @@ function DynamicSelectField(props: {
   );
 
   const label = () => fieldLabel(props.fieldKey, props.prop);
+  // Workflow drafts replace the step object on every edit, not the selected instance.
+  const instanceId = computed(() => props.optionsInstanceId);
   const source = () => props.prop["x-options-source"] ?? "";
   const dependsKey = computed(() =>
     JSON.stringify(
@@ -175,14 +177,14 @@ function DynamicSelectField(props: {
 
   const canQuery = computed(
     () =>
-      Boolean(props.optionsInstanceId) &&
+      Boolean(instanceId()) &&
       props.optionsInstanceRunning === true &&
       source().length > 0,
   );
 
   effect(() => {
     const enabled = canQuery();
-    const instId = props.optionsInstanceId;
+    const instId = instanceId();
     const src = source();
     const depJson = dependsKey();
     void refreshTick();
@@ -238,7 +240,7 @@ function DynamicSelectField(props: {
   });
 
   const statusNote = () => {
-    if (!props.optionsInstanceId) {
+    if (!instanceId()) {
       return "Save this instance and start it to load dynamic choices.";
     }
     if (!props.optionsInstanceRunning) {

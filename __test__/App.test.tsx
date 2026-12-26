@@ -245,6 +245,67 @@ function fixtures() {
   };
 }
 
+function acpFixtures() {
+  const data = fixtures();
+  data.plugins.push({
+    id: "acp",
+    protocolVersion: 1,
+    hostVersion: "^0.1",
+    type: "ai",
+    name: "ACP",
+    configSchema: { type: "object", properties: {} },
+    triggers: [],
+    actions: [
+      {
+        id: "acp.prompt",
+        name: "Prompt local model",
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            model: {
+              type: "string",
+              title: "Model",
+              minLength: 1,
+              maxLength: 512,
+              "x-widget": "select",
+              "x-options-source": "models",
+              "x-depends-on": ["workspaceDir"],
+            },
+            workspaceDir: {
+              type: "string",
+              title: "Workspace directory",
+              minLength: 1,
+            },
+            prompt: {
+              type: "string",
+              title: "Prompt",
+              minLength: 1,
+              maxLength: 65536,
+            },
+          },
+          required: ["prompt"],
+        },
+      },
+    ],
+    quickActions: [],
+  });
+  data.pluginStates.push({ pluginId: "acp", status: "ready", lastError: null });
+  data.instances.push({
+    id: "inst-acp",
+    pluginId: "acp",
+    name: "ACP Local",
+    config: { tool: "opencode", path: "/usr/local/bin/opencode" },
+    enabled: true,
+  });
+  data.instanceStates.push({
+    instanceId: "inst-acp",
+    status: "running",
+    lastError: null,
+  });
+  return data;
+}
+
 function makeNetwork(data: ReturnType<typeof fixtures>) {
   const captured: { method: string; url: string; body: string | null; headers: Record<string, string> }[] = [];
   const record = (req: StubRequest) => {
@@ -586,6 +647,62 @@ test("New Workflow while already on Workflows opens a blank editor", async () =>
   await app.keyboard.press("mod+n");
   await app.waitFor("Cancel");
   expect(app.value("label:Workflow name")).toBe("");
+});
+
+test("ACP prompt typing does not re-request dynamic model options until workspaceDir changes", async () => {
+  const base = "http://127.0.0.1:3000";
+  const optionsUrl = `${base}/api/instances/inst-acp/options`;
+  const net = makeNetwork(acpFixtures());
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [`POST ${optionsUrl}`]: (req: StubRequest) => {
+        const parsed = JSON.parse(req.body ?? "{}") as {
+          formState?: { workspaceDir?: string };
+        };
+        return {
+          body:
+            parsed.formState?.workspaceDir === "/work/relay"
+              ? [{ label: "Relay model", value: "relay-model" }]
+              : [{ label: "Default model", value: "default-model" }],
+        };
+      },
+    },
+  });
+  const optionRequests = () =>
+    app.requests().filter((r) => r.url === optionsUrl);
+
+  await app.press("label:Workflows");
+  await app.waitFor("Triage Pipeline");
+  await app.press("New workflow");
+  await app.waitFor("Cancel");
+  await app.press("Add step");
+  await app.waitFor("label:Step 1 ID");
+  await app.press("label:Step 1 instance");
+  await app.press("ACP Local (ACP)");
+  await app.press("label:Step 1 action");
+  await app.press("Prompt local model (acp.prompt)");
+  await app.waitFor("label:Prompt");
+  await app.waitUntil(() => optionRequests().length > 0);
+  await app.waitFor("Select model");
+
+  const settled = optionRequests().length;
+  await app.type("label:Prompt", "Explain the wire contract");
+  expect(app.value("label:Prompt")).toBe("Explain the wire contract");
+  expect(optionRequests().length).toBe(settled);
+
+  await app.press("label:Model");
+  await app.press("Default model");
+  expect(optionRequests().length).toBe(settled);
+
+  await app.paste("label:Workspace directory", { text: "/work/relay" });
+  await app.waitUntil(() => optionRequests().length === settled + 1);
+  await app.press("label:Model");
+  await app.press("Relay model");
+  expect(app.shows("Relay model")).toBe(true);
 });
 
 test("Settings is a sidebar page with appearance and connection controls", async () => {
