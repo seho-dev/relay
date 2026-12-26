@@ -5,6 +5,7 @@ export type RunStatus =
   | "running"
   | "waiting_approval"
   | "completed"
+  | "filtered"
   | "failed"
   | "unknown"
   | "archived";
@@ -16,6 +17,7 @@ export type StepStatus =
   | "unknown";
 export type QuickActionStatus = "running" | "completed" | "failed" | "unknown";
 export type ExecutionMode = "auto" | "manual";
+export type WhenFalse = "skip" | "stop";
 export type EventKind =
   | "state"
   | "log"
@@ -26,12 +28,22 @@ export type EventKind =
 export interface TriggerDef {
   id: string;
   name: string;
+  outputSchema?: OutputSchema | null;
 }
 
 export interface ActionDef {
   id: string;
   name: string;
   schema: JsonSchema;
+  outputSchema?: OutputSchema | null;
+}
+
+export interface OutputSchema {
+  type?: string;
+  title?: string;
+  description?: string;
+  properties?: Record<string, OutputSchema>;
+  items?: OutputSchema;
 }
 
 export interface QuickActionDef {
@@ -108,6 +120,7 @@ export interface Step {
   params: Record<string, unknown>;
   executionMode: ExecutionMode;
   when?: string | null;
+  whenFalse?: WhenFalse;
 }
 
 export interface Workflow {

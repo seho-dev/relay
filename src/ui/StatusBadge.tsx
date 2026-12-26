@@ -8,7 +8,9 @@ export type StatusKind =
   | "failed"
   | "waiting_approval"
   | "completed"
+  | "filtered"
   | "skipped"
+  | "not_run"
   | "unknown"
   | "archived"
   | "starting"
@@ -113,6 +115,20 @@ const STATUS_META: Record<StatusKind, StatusMeta> = {
   },
   skipped: {
     label: "Skipped",
+    icon: "skip-forward",
+    containerClass: "bg-muted border-border",
+    textClass: "text-muted-foreground",
+    iconColor: "muted-foreground",
+  },
+  filtered: {
+    label: "Filtered",
+    icon: "skip-forward",
+    containerClass: "bg-muted border-border",
+    textClass: "text-muted-foreground",
+    iconColor: "muted-foreground",
+  },
+  not_run: {
+    label: "Not run",
     icon: "skip-forward",
     containerClass: "bg-muted border-border",
     textClass: "text-muted-foreground",

@@ -1,4 +1,5 @@
 import { batch, cleanup, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { parseCondition, serializeCondition, validateCondition, type ConditionDraft } from "../api/conditions";
 import {
   buildSubmissionPayload,
   initFormValues,
@@ -8,9 +9,12 @@ import type {
   ActionDef,
   ExecutionMode,
   Step,
+  WhenFalse,
   Workflow,
 } from "../api/types";
 import { createWorkflow, deleteWorkflow, listWorkflows, updateWorkflow } from "../api/workflows";
+import { listVariableFields, unavailableParameterReference } from "../api/variables";
+import { ConditionEditor } from "../components/ConditionEditor";
 import { RunWorkflowDialog } from "../components/RunWorkflowDialog";
 import { SchemaForm } from "../components/SchemaForm";
 import { route, startCreateWorkflow } from "../store/app";
@@ -42,7 +46,8 @@ interface DraftStep {
   instanceId: string;
   actionId: string;
   executionMode: ExecutionMode;
-  when: string;
+  condition: ConditionDraft;
+  whenFalse?: WhenFalse;
   paramsValues: Record<string, unknown>;
 }
 
@@ -80,7 +85,8 @@ function workflowToDraftSteps(workflow: Workflow): DraftStep[] {
       instanceId: step.instanceId,
       actionId: step.actionId,
       executionMode: step.executionMode,
-      when: step.when ?? "",
+      condition: parseCondition(step.when),
+      whenFalse: step.whenFalse,
       paramsValues: initialized.values,
     };
   });
@@ -108,6 +114,7 @@ export function WorkflowsPage(props: {
   const draftTriggerId = signal("");
   const draftSteps = signal<DraftStep[]>([]);
   const stepErrors = signal<Record<string, Record<string, string>>>({});
+  const showConditionErrors = signal(false);
   const formError = signal<string | null>(null);
   const nameError = signal<string | null>(null);
   const dirty = signal(false);
@@ -218,7 +225,19 @@ export function WorkflowsPage(props: {
     }));
   });
 
+  const selectedTrigger = computed(() => {
+    if (!draftHasTrigger()) return null;
+    const instance = instanceMap().get(draftTriggerInstanceId());
+    return (instance && pluginMap().get(instance.pluginId)?.triggers.find((trigger) => trigger.id === draftTriggerId())) || null;
+  });
+
+  const variablesForStep = (steps: DraftStep[], index: number) => listVariableFields(
+    selectedTrigger(),
+    steps.slice(0, index).map((step) => ({ id: step.id, outputSchema: actionForStep(step.instanceId, step.actionId)?.outputSchema })),
+  );
+
   const loadFromSelection = () => {
+    showConditionErrors.set(false);
     if (creatingWorkflow()) {
       draftName.set("");
       draftEnabled.set(true);
@@ -278,7 +297,7 @@ export function WorkflowsPage(props: {
         instanceId: firstInstId,
         actionId: firstAction?.id ?? "",
         executionMode: "auto",
-        when: "",
+        condition: null,
         paramsValues: initParams.values,
       },
     ]);
@@ -379,8 +398,10 @@ export function WorkflowsPage(props: {
     const seenIds = new Set<string>();
     const nextErrors: Record<string, Record<string, string>> = {};
     const builtSteps: Step[] = [];
+    let hasConditionErrors = false;
+    showConditionErrors.set(true);
 
-    for (const step of steps) {
+    for (const [index, step] of steps.entries()) {
       const trimmedId = step.id.trim();
       if (!trimmedId) {
         formError.set("Every step must have a non-empty step ID.");
@@ -397,15 +418,18 @@ export function WorkflowsPage(props: {
         return;
       }
       const action = actionForStep(step.instanceId, step.actionId);
+      const fields = variablesForStep(steps, index);
+      if (validateCondition(step.condition, fields)) hasConditionErrors = true;
       const schemaErrors = validateFormValues(action?.schema, step.paramsValues, {
         allowTemplates: true,
       });
-      if (Object.keys(schemaErrors).length > 0) {
-        nextErrors[step.uid] = schemaErrors;
-      }
       const params = buildSubmissionPayload(action?.schema, step.paramsValues, {
         allowTemplates: true,
       });
+      for (const [key, value] of Object.entries(params)) {
+        if (unavailableParameterReference(value, fields)) schemaErrors[key] = "A referenced step is no longer available here. Choose an earlier step.";
+      }
+      if (Object.keys(schemaErrors).length > 0) nextErrors[step.uid] = schemaErrors;
       const built: Step = {
         id: trimmedId,
         instanceId: step.instanceId,
@@ -413,15 +437,18 @@ export function WorkflowsPage(props: {
         params,
         executionMode: step.executionMode,
       };
-      if (step.when.trim()) {
-        built.when = step.when.trim();
+      const when = serializeCondition(step.condition);
+      if (step.condition?.kind === "rules" && when === null) hasConditionErrors = true;
+      if (when !== null) {
+        built.when = when;
+        if (step.whenFalse) built.whenFalse = step.whenFalse;
       }
       builtSteps.push(built);
     }
 
     stepErrors.set(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
-      formError.set("Fix the highlighted step parameters before saving.");
+    if (hasConditionErrors || Object.keys(nextErrors).length > 0) {
+      formError.set("Fix the highlighted step fields before saving.");
       return;
     }
 
@@ -844,6 +871,7 @@ export function WorkflowsPage(props: {
                         "running",
                     );
                     const errorsForStep = () => stepErrors()[step().uid] ?? {};
+                    const variableFields = computed(() => variablesForStep(draftSteps(), index()));
 
                     return (
                       <View>
@@ -1002,20 +1030,14 @@ export function WorkflowsPage(props: {
                               </View>
                             </View>
 
-                            <View class="gap-1.5">
-                              <Text class="text-xs font-medium text-foreground">
-                                Condition (optional)
-                              </Text>
-                              <Input
-                                value={step().when}
-                                placeholder='e.g. trigger.priority == "high"'
-                                accessibilityLabel={`Step ${index() + 1} condition`}
-                                class="font-mono"
-                                onChange={({ value }) =>
-                                  updateStep(step().uid, { when: value })
-                                }
-                              />
-                            </View>
+                            <ConditionEditor
+                              draft={step().condition}
+                              fields={variableFields()}
+                              whenFalse={step().whenFalse ?? "skip"}
+                              showErrors={showConditionErrors()}
+                              onChange={(condition) => updateStep(step().uid, condition === null ? { condition, whenFalse: undefined } : { condition })}
+                              onPolicyChange={(whenFalse) => updateStep(step().uid, { whenFalse })}
+                            />
 
                             <If when={selectedAction()}>
                               {(action) => (
@@ -1035,6 +1057,7 @@ export function WorkflowsPage(props: {
                                     values={step().paramsValues}
                                     errors={errorsForStep()}
                                     allowTemplates
+                                    variableFields={variableFields()}
                                     optionsInstanceId={step().instanceId}
                                     optionsInstanceRunning={instanceRunning()}
                                     onChange={(nextValues) =>

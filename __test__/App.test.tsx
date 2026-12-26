@@ -9,6 +9,8 @@ import type {
   Workflow,
 } from "../src/api/types";
 
+const VERSION_URL = "http://127.0.0.1:3000/api/version?requirement=%3E%3D0.1.0";
+
 function fixtures() {
   const plugins: PluginManifest[] = [
     {
@@ -320,6 +322,7 @@ function makeNetwork(data: ReturnType<typeof fixtures>) {
   return {
     captured,
     routes: {
+      [VERSION_URL]: () => ({ body: { version: "0.1.0", compatible: true } }),
       [`GET ${base}/api/plugins`]: () => ({ body: data.plugins }),
       [`GET ${base}/api/plugin-states`]: () => ({ body: data.pluginStates }),
       [`GET ${base}/api/plugin-installations`]: () => ({ body: data.installations }),
@@ -789,4 +792,108 @@ test("Settings saves connection and recovers when leaving during reconnect", asy
   await app.press("label:Settings");
   await app.waitFor("Save and reconnect");
   expect(app.value("label:Relay daemon URL")).toBe(base);
+});
+
+test("incompatible relayd replaces the shell with an upgrade screen", async () => {
+  const net = makeNetwork(fixtures());
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [VERSION_URL]: () => ({ body: { version: "0.0.9", compatible: false } }),
+    },
+  });
+
+  await app.waitFor("Upgrade relayd");
+  expect(app.shows("Retry")).toBe(true);
+  expect(app.texts()).toContain("0.0.9");
+  expect(app.texts()).toContain(">=0.1.0");
+  await app.waitFor("Dashboard — TODO", { state: "gone" });
+});
+
+test("Retry on the upgrade screen rechecks compatibility and restores the shell", async () => {
+  const net = makeNetwork(fixtures());
+  let compatible = false;
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [VERSION_URL]: () => ({
+        body: { version: compatible ? "0.1.0" : "0.0.9", compatible },
+      }),
+    },
+  });
+
+  await app.waitFor("Upgrade relayd");
+  compatible = true;
+  await app.press("Retry");
+  await app.waitFor("Dashboard — TODO");
+  await app.waitFor("Upgrade relayd", { state: "gone" });
+});
+
+const EXISTING_ERROR = "text:/Cannot reach relayd|Something went wrong/";
+
+test("legacy relayd 404 with a working plugins API shows the upgrade screen", async () => {
+  const net = makeNetwork(fixtures());
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [VERSION_URL]: () => ({ status: 404 }),
+    },
+  });
+
+  await app.waitFor("Upgrade relayd");
+  expect(app.shows(EXISTING_ERROR)).toBe(false);
+});
+
+test("indeterminate version failure falls back to the existing connection error", async () => {
+  const net = makeNetwork(fixtures());
+  const base = "http://127.0.0.1:3000";
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [VERSION_URL]: () => ({ status: 500 }),
+      [`GET ${base}/api/plugins`]: () => ({ error: "offline" }),
+    },
+  });
+
+  await app.waitFor(EXISTING_ERROR);
+  expect(app.shows("Upgrade relayd")).toBe(false);
+});
+
+test("recovers automatically when relayd starts after a failed version check", async () => {
+  const net = makeNetwork(fixtures());
+  let available = false;
+  const offline = "text:/Cannot reach relayd/";
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    clock: {},
+    network: {
+      ...net.routes,
+      [VERSION_URL]: () =>
+        available
+          ? { body: { version: "0.1.0", compatible: true } }
+          : { error: "connection refused" },
+    },
+  });
+
+  await app.waitFor(offline);
+  expect(app.shows("Retry")).toBe(true);
+  expect(app.shows("Upgrade relayd")).toBe(false);
+  available = true;
+  await app.clock?.runFor(2000);
+  await app.waitFor("text:/^Connected$/");
+  await app.waitFor(offline, { state: "gone" });
 });

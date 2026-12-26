@@ -1,6 +1,6 @@
 import { platform, Text, View, type JSX } from "nsh";
 import { titleBar } from "nsh/desktop";
-import { Button } from "nsh-shadcn";
+import { Button } from "./Chrome";
 
 export function PageHeader(props: {
   title: string;

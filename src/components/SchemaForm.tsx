@@ -9,14 +9,19 @@ import {
   resolveConditionalBranch,
 } from "../api/schema";
 import type { JsonSchema, JsonSchemaProperty, SelectOption } from "../api/types";
+import { canBindVariable, insertParameterVariable, type VariableField } from "../api/variables";
 import { serverUrl } from "../store/connection";
+import { VariablePicker } from "./VariablePicker";
 import {
   Button,
+  Icon,
   Input,
   Spinner,
   Select,
   Switch,
   Textarea,
+  Tooltip,
+  TooltipContent,
   type SelectItem,
 } from "../ui";
 
@@ -63,23 +68,80 @@ function decodeSelectValue(encoded: string): unknown {
   return encoded;
 }
 
+function ParameterVariablePicker(props: {
+  fields: readonly VariableField[];
+  label: string;
+  value: unknown;
+  target?: string;
+  compose?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const fields = computed(() => props.fields.filter((field) => props.compose || canBindVariable(field, props.target)));
+  const action = () => props.compose ? "Insert variable" : "Use variable";
+  return (
+    <VariablePicker fields={fields()} action label={`${action()} in ${props.label}`} placeholder={action()}
+      onSelect={(path) => {
+        const field = fields().find((option) => option.path === path);
+        if (field) props.onChange(insertParameterVariable(props.value, path, Boolean(props.compose), Boolean(props.compose && field.type !== "string")));
+      }}
+    />
+  );
+}
+
+function FieldHelp(props: { label: string; description: string }) {
+  const open = signal(false);
+  // The shared Tooltip anchors to a wrapper, not the focused button.
+  return (
+    <View
+      class="shrink-0"
+      onFocusIn={() => open.set(true)}
+      onFocusOut={() => open.set(false)}
+      onMouseLeave={() => open.set(false)}
+    >
+      <Tooltip
+        open={open()}
+        onOpenChange={({ open: next }) => open.set(next)}
+        delayDuration={500}
+        trigger={
+          <Button
+            variant="ghost"
+            size="iconXs"
+            class="transition-colors duration-120 active:bg-accent motion-reduce:transition-none"
+            accessibilityLabel={`Help for ${props.label}: ${props.description}`}
+            onPress={() => open.set(true)}
+          >
+            <Icon name="help-circle" size={14} color="muted-foreground" />
+          </Button>
+        }
+      >
+        <TooltipContent class="max-w-72" text={props.description} />
+      </Tooltip>
+    </View>
+  );
+}
+
 function FieldShell(props: {
   label: string;
   required: boolean;
+  description?: string;
   hint?: string | null;
   error?: string | null;
   headerRight?: any;
   children?: any;
 }) {
+  const description = () => typeof props.description === "string" ? props.description.trim() : "";
   return (
     <View class="gap-1.5">
       <View class="flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-1 min-w-0">
-          <Text class="text-xs font-medium text-foreground">
+        <View class="flex-row items-center gap-1 min-w-0 shrink">
+          <Text class="min-w-0 shrink text-xs font-medium text-foreground">
             {props.label}
           </Text>
           <If when={props.required}>
             <Text class="text-xs font-medium text-destructive">*</Text>
+          </If>
+          <If when={description()}>
+            <FieldHelp label={props.label} description={description()} />
           </If>
         </View>
         <If when={props.headerRight}>{props.headerRight}</If>
@@ -98,6 +160,7 @@ function FieldShell(props: {
 function SecretField(props: {
   label: string;
   required: boolean;
+  description?: string;
   value: string;
   keptRedacted: boolean;
   error?: string | null;
@@ -117,6 +180,7 @@ function SecretField(props: {
     <FieldShell
       label={props.label}
       required={props.required && !props.keptRedacted}
+      description={props.description}
       error={props.error}
       hint={helper()}
       headerRight={
@@ -152,6 +216,7 @@ function DynamicSelectField(props: {
   value: unknown;
   required: boolean;
   allowTemplates: boolean;
+  variableFields?: readonly VariableField[];
   optionsInstanceId?: string;
   optionsInstanceRunning?: boolean;
   error?: string | null;
@@ -259,6 +324,7 @@ function DynamicSelectField(props: {
     <FieldShell
       label={label()}
       required={props.required}
+      description={props.prop.description}
       error={props.error}
       hint={
         manualMode()
@@ -296,6 +362,11 @@ function DynamicSelectField(props: {
               onPress={() => manualMode.update((v) => !v)}
             />
           </If>
+          <If when={props.variableFields !== undefined}>
+            <ParameterVariablePicker fields={props.variableFields ?? []} label={label()} value={props.value} target={props.prop.type}
+              onChange={(value) => { manualMode.set(true); props.onChange(value); }}
+            />
+          </If>
         </View>
       }
     >
@@ -323,7 +394,7 @@ function DynamicSelectField(props: {
       >
         <Input
           value={typeof props.value === "string" ? props.value : ""}
-          placeholder={`Value or {{ trigger.${props.fieldKey} }}`}
+          placeholder="Enter a value or template"
           invalid={Boolean(props.error)}
           accessibilityLabel={label()}
           class="font-mono"
@@ -340,6 +411,7 @@ function TypedField(props: {
   value: unknown;
   required: boolean;
   allowTemplates: boolean;
+  variableFields?: readonly VariableField[];
   error?: string | null;
   onChange: (value: unknown) => void;
 }) {
@@ -373,27 +445,39 @@ function TypedField(props: {
     return encodeSelectValue(cur);
   };
 
+  const variablePicker = (compose = false) => (
+    <If when={props.variableFields !== undefined}>
+      <ParameterVariablePicker fields={props.variableFields ?? []} label={label()} value={props.value} target={props.prop.type} compose={compose}
+        onChange={(value) => { if (!compose) templateMode.set(true); props.onChange(value); }}
+      />
+    </If>
+  );
+
   if (isBool()) {
     return (
       <FieldShell
         label={label()}
         required={props.required}
+        description={props.prop.description}
         error={props.error}
         hint={hint()}
         headerRight={
-          <If when={props.allowTemplates}>
-            <Button
-              variant="ghost"
-              size="xs"
-              icon="code"
-              label={templateMode() ? "Switch" : "Template"}
-              onPress={() => {
-                const next = !templateMode();
-                templateMode.set(next);
-                props.onChange(next ? "" : false);
-              }}
-            />
-          </If>
+          <View class="flex-row items-center gap-1">
+            <If when={props.allowTemplates}>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon="code"
+                label={templateMode() ? "Switch" : "Template"}
+                onPress={() => {
+                  const next = !templateMode();
+                  templateMode.set(next);
+                  props.onChange(next ? "" : false);
+                }}
+              />
+            </If>
+            {variablePicker()}
+          </View>
         }
       >
         <If
@@ -413,7 +497,7 @@ function TypedField(props: {
         >
           <Input
             value={typeof props.value === "string" ? props.value : ""}
-            placeholder="{{ trigger.flag }}"
+            placeholder="Enter a template"
             invalid={Boolean(props.error)}
             accessibilityLabel={label()}
             class="font-mono"
@@ -429,6 +513,7 @@ function TypedField(props: {
       <FieldShell
         label={label()}
         required={props.required}
+        description={props.prop.description}
         error={props.error}
         hint={hint()}
         headerRight={
@@ -450,6 +535,7 @@ function TypedField(props: {
                 onPress={() => templateMode.update((v) => !v)}
               />
             </If>
+            {variablePicker()}
           </View>
         }
       >
@@ -470,7 +556,7 @@ function TypedField(props: {
         >
           <Input
             value={typeof props.value === "string" ? props.value : ""}
-            placeholder={`{{ trigger.${props.fieldKey} }}`}
+            placeholder="Enter a template"
             invalid={Boolean(props.error)}
             accessibilityLabel={label()}
             class="font-mono"
@@ -486,17 +572,19 @@ function TypedField(props: {
       <FieldShell
         label={label()}
         required={props.required}
+        description={props.prop.description}
         error={props.error}
         hint={
           props.allowTemplates
             ? "JSON object or {{ template }} expression"
             : "JSON object"
         }
+        headerRight={variablePicker()}
       >
         <Textarea
           value={typeof props.value === "string" ? props.value : ""}
           placeholder={
-            props.allowTemplates ? '{"key": "value"} or {{ trigger }}' : '{"key": "value"}'
+            props.allowTemplates ? "Enter JSON or a template" : '{"key": "value"}'
           }
           invalid={Boolean(props.error)}
           accessibilityLabel={label()}
@@ -507,23 +595,27 @@ function TypedField(props: {
     );
   }
 
-  if (isInt()) {
+  if (isInt() || props.prop.type === "number") {
     return (
       <FieldShell
         label={label()}
         required={props.required}
+        description={props.prop.description}
         error={props.error}
         hint={hint()}
         headerRight={
-          <If when={props.allowTemplates}>
-            <Button
-              variant="ghost"
-              size="xs"
-              icon="code"
-              label={templateMode() ? "Number" : "Template"}
-              onPress={() => templateMode.update((v) => !v)}
-            />
-          </If>
+          <View class="flex-row items-center gap-1">
+            <If when={props.allowTemplates}>
+              <Button
+                variant="ghost"
+                size="xs"
+                icon="code"
+                label={templateMode() ? "Number" : "Template"}
+                onPress={() => templateMode.update((v) => !v)}
+              />
+            </If>
+            {variablePicker()}
+          </View>
         }
       >
         <Input
@@ -535,10 +627,10 @@ function TypedField(props: {
           }
           placeholder={
             templateMode()
-              ? "{{ trigger.count }}"
+              ? "Enter a template"
               : props.prop.default !== undefined
                 ? String(props.prop.default)
-                : "Enter integer"
+                : isInt() ? "Enter integer" : "Enter a number"
           }
           invalid={Boolean(props.error)}
           accessibilityLabel={label()}
@@ -554,8 +646,10 @@ function TypedField(props: {
       <FieldShell
         label={label()}
         required={props.required}
+        description={props.prop.description}
         error={props.error}
         hint={hint()}
+        headerRight={variablePicker(true)}
       >
         <Textarea
           value={typeof props.value === "string" ? props.value : ""}
@@ -576,8 +670,10 @@ function TypedField(props: {
     <FieldShell
       label={label()}
       required={props.required}
+      description={props.prop.description}
       error={props.error}
       hint={hint()}
+      headerRight={variablePicker(!props.prop.type || props.prop.type === "string")}
     >
       <Input
         type={props.prop.format === "uri" ? "url" : "text"}
@@ -586,7 +682,7 @@ function TypedField(props: {
           props.prop.default !== undefined
             ? String(props.prop.default)
             : props.allowTemplates
-              ? `Value or {{ trigger.${props.fieldKey} }}`
+              ? "Enter a value or template"
               : `Enter ${label().toLowerCase()}`
         }
         invalid={Boolean(props.error)}
@@ -604,6 +700,7 @@ export function SchemaForm(props: {
   isEdit?: boolean;
   redactedSecrets?: ReadonlySet<string>;
   allowTemplates?: boolean;
+  variableFields?: readonly VariableField[];
   optionsInstanceId?: string;
   optionsInstanceRunning?: boolean;
   onChange: (nextValues: Record<string, unknown>) => void;
@@ -659,6 +756,7 @@ export function SchemaForm(props: {
                         value={value()}
                         required={required()}
                         allowTemplates={props.allowTemplates === true}
+                        variableFields={props.variableFields}
                         error={error()}
                         onChange={(next) => updateField(keyAccessor(), next)}
                       />
@@ -672,6 +770,7 @@ export function SchemaForm(props: {
                       value={value()}
                       required={required()}
                       allowTemplates={props.allowTemplates === true}
+                      variableFields={props.variableFields}
                       optionsInstanceId={props.optionsInstanceId}
                       optionsInstanceRunning={props.optionsInstanceRunning}
                       error={error()}
@@ -683,6 +782,7 @@ export function SchemaForm(props: {
                 <SecretField
                   label={fieldLabel(keyAccessor(), prop())}
                   required={required()}
+                  description={prop().description}
                   value={typeof value() === "string" ? (value() as string) : ""}
                   keptRedacted={keptRedacted()}
                   error={error()}

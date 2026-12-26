@@ -204,6 +204,13 @@ function parseIntegerValue(raw: unknown): number | null {
   return null;
 }
 
+function parseNumberValue(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  if (typeof raw !== "string" || !/^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw.trim())) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 export function buildSubmissionPayload(
   schema: JsonSchema | undefined,
   rawValues: Record<string, unknown>,
@@ -253,11 +260,11 @@ export function buildSubmissionPayload(
       continue;
     }
 
-    if (prop.type === "integer") {
+    if (prop.type === "integer" || prop.type === "number") {
       if (raw === undefined || raw === null || raw === "") {
         continue;
       }
-      const parsed = parseIntegerValue(raw);
+      const parsed = prop.type === "integer" ? parseIntegerValue(raw) : parseNumberValue(raw);
       if (parsed !== null) {
         out[key] = parsed;
       }
@@ -360,7 +367,7 @@ export function validateFormValues(
       continue;
     }
 
-    if (prop.type === "integer") {
+    if (prop.type === "integer" || prop.type === "number") {
       const isEmpty =
         raw === undefined ||
         raw === null ||
@@ -371,9 +378,9 @@ export function validateFormValues(
         }
         continue;
       }
-      const parsed = parseIntegerValue(raw);
+      const parsed = prop.type === "integer" ? parseIntegerValue(raw) : parseNumberValue(raw);
       if (parsed === null) {
-        errors[key] = `${label} must be a whole number.`;
+        errors[key] = `${label} must be ${prop.type === "integer" ? "a whole number" : "a number"}.`;
         continue;
       }
       if (prop.minimum !== undefined && parsed < prop.minimum) {

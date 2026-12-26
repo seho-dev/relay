@@ -11,7 +11,6 @@ export {
   AlertDialogTitle,
   AlertTitle,
   Badge,
-  Button,
   Card,
   CardAction,
   CardContent,
@@ -25,7 +24,6 @@ export {
   CollapsibleTrigger,
   Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -41,9 +39,7 @@ export {
   FieldError,
   FieldGroup,
   FieldLabel,
-  Input,
   Label,
-  Select,
   Separator,
   Skeleton,
   Spinner,
@@ -52,12 +48,13 @@ export {
   TabsContent,
   TabsList,
   TabsTrigger,
-  Textarea,
   ToggleGroup,
   ToggleGroupItem,
-  Tooltip,
-  TooltipContent,
 } from "nsh-shadcn";
+
+export { Input, Select, Textarea } from "./Fields";
+export { Button, DialogContent } from "./Chrome";
+export { Tooltip, TooltipContent } from "./Tooltip";
 
 export type {
   BadgeVariant,

@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { Button } from "nsh-shadcn";
+import { Button } from "./Chrome";
 import { Icon } from "./Icon";
 import { dismissToast, toasts } from "../store/toasts";
 

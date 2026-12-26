@@ -1,5 +1,5 @@
 import { Clipboard, signal, Text, View } from "nsh";
-import { Button } from "nsh-shadcn";
+import { Button } from "./Chrome";
 
 export function CodeBlock(props: {
   title?: string;

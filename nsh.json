@@ -71,7 +71,7 @@
         "primary": "#6366f1",
         "primary-foreground": "#ffffff",
         "border": "#27272a",
-        "input": "#27272a",
+        "input": "#7c7c85",
         "ring": "#6366f1",
         "destructive": "#ef4444",
         "destructive-foreground": "#ffffff",

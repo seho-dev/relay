@@ -23,12 +23,16 @@ All presentation colors come from theme tokens—no raw hex, RGBA, HSLA, or pale
 | `sidebar-accent` / `sidebar-accent-foreground` | Active and hovered sidebar item fill | `#f4f4f5` / `#09090b` | `#1f1f23` / `#fafafa` |
 | `primary` / `primary-foreground` | Primary commit button, focus accent | `#4f46e5` / `#ffffff` | `#6366f1` / `#ffffff` |
 | `muted` / `muted-foreground` | Subtle tracks, code surfaces, secondary metadata | `#f4f4f5` / `#71717a` | `#1c1c21` / `#a1a1aa` |
-| `border` / `input` / `ring` | Hairlines, field outlines, focus rings | `#e4e4e7` / `#e4e4e7` / `#4f46e5` | `#27272a` / `#27272a` / `#6366f1` |
+| `border` / `input` / `ring` | Hairlines, field outlines, focus rings | `#e4e4e7` / `#e4e4e7` / `#4f46e5` | `#27272a` / `#7c7c85` / `#6366f1` |
 | `success` / `success-muted` | Ready, completed, healthy, connected | `#16a34a` / `#f0fdf4` | `#22c55e` / `#0e2618` |
 | `warning` / `warning-muted` | Waiting approval, degraded, restart required | `#d97706` / `#fffbeb` | `#f59e0b` / `#2b200e` |
 | `info` / `info-muted` | Running, starting, manual gate | `#2563eb` / `#eff6ff` | `#60a5fa` / `#132036` |
 | `destructive` / `destructive-muted` | Failed, unknown error, destructive actions | `#dc2626` / `#fef2f2` | `#ef4444` / `#2c1215` |
 | `radius` | Shared control and popup radius | `0.5rem` (8pt) | `0.5rem` (8pt) |
+
+Form controls use `foreground` for entered and selected values, `muted-foreground` for placeholders, and `popover-foreground` for popup choices. In Dark mode, use `input` rather than the quieter `border` for field outlines; verify it against the surface and the shared control's tinted fill.
+
+Shared outline and ghost buttons and dialog content supply `foreground` in Dark mode so labels and icons remain visible at rest. Keep primary and destructive colors, muted descriptions, and interaction states on their original variants.
 
 ## Layout & Alignment Spines
 
@@ -64,6 +68,13 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | Offline reconnect banner appear/dismiss | `LayoutAnimation` (`base`, 240ms) | Instant |
 | Toast arrive / dismiss | Subtle border/opacity transition (`fast`, 180ms) | Instant |
 
+### `RelaydCompatibilityPage`
+| Change | Tool & Tokens | Reduced motion |
+| --- | --- | --- |
+| Checking, upgrade notice, or workspace replaces the window content | Immediate swap; no overlay or delayed workspace mount | Same |
+| Retry hover, press and focus | Shared `Button` wash and focus ring, `transition-colors duration-120` | Instant |
+| Retry in progress or recheck error | Immediate disabled state and inline status text; no spinner or layout animation | Same |
+
 ### `SettingsPage`
 | Change | Tool & Tokens | Reduced motion |
 | --- | --- | --- |
@@ -86,6 +97,12 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | Trigger mode toggle (`Manual` / `Plugin trigger`) | `LayoutAnimation` (`base`, 240ms) + active tab color transition (`fast`) | Instant |
 | Step `Auto` / `Manual` mode switch | `transition-colors duration-180` | Instant |
 | Action & instance `Select` popup open/close | `nsh-shadcn` Select popup transition | Instant |
+| Add, replace or remove conditions and rules | `LayoutAnimation` (`fast`, 180ms); the match control appears with the second rule | Instant layout |
+| Condition fields, match mode, value source and false policy | App-owned Select and Input use semantic text, border and focus tokens; Select hover, press and popup fade use `fast`; `LayoutAnimation` (`fast`) when the value control changes | Instant |
+| Variable picker in conditions and parameters | Same Select styling with native search, keyboard selection and dismissal; long trigger labels truncate without changing the control width | Instant |
+| Condition add, replace and remove buttons | App-owned buttons use semantic foreground, hover and press fills, and `fast` transitions without changing their bounds | Instant |
+| Shared schema field help and variable descriptions | Ghost help button uses the `instant` hover wash and shared Tooltip reveal; picker descriptions arrive with their rows, without extra motion | Instant |
+| Insert or replace a parameter variable; save-time validation | Update the field or inline error immediately; no motion for typing, search results or validation text | Same |
 | Run workflow dialog open/close | `nsh-shadcn` Dialog transition | Instant |
 | Step toolbar icon buttons hover / press | `transition-colors duration-120`, `active:scale-[0.95]` | Instant, no scale |
 | Save button press / saving state | `active:scale-[0.97]` (`fast`, 180ms), spinner replaces icon | Instant, spinner still shown |
@@ -97,6 +114,7 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | Run row hover / select (virtualized `List`) | `transition-colors duration-120` row wash (no per-cell motion objects) | Instant |
 | Inspector tab switch (`Steps`/`Logs`/`Quick Actions`/`Context`) | `nsh-shadcn` Tabs selection transition (`fast`, 180ms) | Instant |
 | Expand / collapse step config & output | `LayoutAnimation` (`fast`, 180ms) + chevron orientation swap | Instant |
+| Run becomes filtered; downstream steps become not run | Replace the text and icon in the existing status badge without moving the row; archiving leaves the downstream badges unchanged | Same |
 | Waiting approval card appear / resolve | `LayoutAnimation` (`base`, 240ms) | Instant |
 | Draft form ↔ Raw JSON toggle | `transition-colors duration-180` active segment | Instant |
 | Live log lines appended over WebSocket | No per-line animation (high-frequency data stream) | No motion |

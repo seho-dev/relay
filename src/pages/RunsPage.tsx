@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, computed, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
-import { archiveRun, executeQuickAction, getRun, resumeRun, saveRunDraft } from "../api/runs";
+import { archiveRun, executeQuickAction, getRun, resumeRun, runEndedByCondition, runStepStatus, saveRunDraft } from "../api/runs";
 import {
   buildSubmissionPayload,
   initFormValues,
@@ -33,7 +33,6 @@ import {
   TabsList,
   TabsTrigger,
   Textarea,
-  type StatusKind,
 } from "../ui";
 
 const selectedRunId = signal<string | null>(null);
@@ -43,6 +42,7 @@ type StatusFilter =
   | "waiting_approval"
   | "running"
   | "completed"
+  | "filtered"
   | "failed"
   | "archived";
 
@@ -51,6 +51,7 @@ const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
   { id: "waiting_approval", label: "Needs approval" },
   { id: "running", label: "Running" },
   { id: "completed", label: "Completed" },
+  { id: "filtered", label: "Filtered" },
   { id: "failed", label: "Failed" },
   { id: "archived", label: "Archived" },
 ];
@@ -61,7 +62,8 @@ const STATUS_SORT_RANK: Record<RunStatus, number> = {
   failed: 2,
   unknown: 3,
   completed: 4,
-  archived: 5,
+  filtered: 5,
+  archived: 6,
 };
 
 interface AvailableQuickAction {
@@ -829,7 +831,10 @@ export function RunsPage(props: {
 
               <Scroll class="flex-1" contentClass="p-6 gap-5">
                 <View class="max-w-3xl w-full self-center gap-5">
-                  <If when={run().error}>
+                  <If when={runEndedByCondition(run())}>
+                    <Text class="text-xs text-muted-foreground">A step condition ended this run.</Text>
+                  </If>
+                  <If when={run().error && !runEndedByCondition(run())}>
                     <Alert variant="destructive" icon="circle-alert">
                       <AlertTitle title={run().status === "unknown" ? "Execution outcome unknown" : "Run failed"} />
                       <AlertDescription description={run().error} />
@@ -859,17 +864,7 @@ export function RunsPage(props: {
                         >
                           {(step, idx) => {
                             const result = () => run().steps[idx()] ?? null;
-                            const status = (): StatusKind => {
-                              const r = result();
-                              if (r) return r.status;
-                              if (
-                                run().status === "waiting_approval" &&
-                                run().cursor === idx()
-                              ) {
-                                return "waiting_approval";
-                              }
-                              return "pending";
-                            };
+                            const status = () => runStepStatus(run(), idx());
                             const expanded = () =>
                               Boolean(expandedSteps()[`${run().id}:${step().id}`]);
                             return (
@@ -917,7 +912,7 @@ export function RunsPage(props: {
                                       </Alert>
                                     </If>
                                     <CodeBlock
-                                      title="Resolved config"
+                                      title={status() === "not_run" ? "Configured parameters" : "Resolved config"}
                                       compact
                                       content={JSON.stringify(
                                         result()?.resolvedConfig ?? step().params,
