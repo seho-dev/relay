@@ -199,34 +199,38 @@ async fn mentions_decode_and_filter() {
 }
 
 #[tokio::test]
-async fn reactions_require_own_post_and_other_actor() {
+async fn reactions_require_own_post_for_any_actor() {
     for author in [OWN, OTHER] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut api = dummy_api();
-        api.base = Url::parse(&format!(
-            "http://{}/prefix/",
-            listener.local_addr().unwrap()
-        ))
-        .unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            assert!(request(&mut stream)
-                .await
-                .starts_with(&format!("GET /prefix/api/v4/posts/{POST} ")));
-            respond(&mut stream, "200 OK", "", &post(author)).await;
-        });
-        let event = json!({"event":"reaction_added","data":{"reaction":json!({"user_id":OTHER,"post_id":POST,"emoji_name":"+1"}).to_string()}});
-        assert_eq!(
-            event_payload(&api, OWN, &event).await.unwrap().is_some(),
-            author == OWN
-        );
-        server.await.unwrap();
+        for actor in [OWN, OTHER] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut api = dummy_api();
+            api.base = Url::parse(&format!(
+                "http://{}/prefix/",
+                listener.local_addr().unwrap()
+            ))
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(request(&mut stream)
+                    .await
+                    .starts_with(&format!("GET /prefix/api/v4/posts/{POST} ")));
+                respond(&mut stream, "200 OK", "", &post(author)).await;
+            });
+            let reaction = json!({"user_id":actor,"post_id":POST,"emoji_name":"+1"}).to_string();
+            let event = json!({"event":"reaction_added","data":{"reaction":reaction}});
+            let payload = event_payload(&api, OWN, &event).await.unwrap();
+            if author == OWN {
+                let (trigger, payload) = payload.unwrap();
+                assert_eq!(trigger, "mattermost.reaction_added");
+                assert_eq!(payload["actorUserId"], actor);
+                assert_eq!(payload["userId"], author);
+                assert_eq!(payload["postId"], POST);
+            } else {
+                assert!(payload.is_none());
+            }
+            server.await.unwrap();
+        }
     }
-    let event = json!({"event":"reaction_added","data":{"reaction":json!({"user_id":OWN,"post_id":POST}).to_string()}});
-    assert!(event_payload(&dummy_api(), OWN, &event)
-        .await
-        .unwrap()
-        .is_none());
 }
 
 #[tokio::test]

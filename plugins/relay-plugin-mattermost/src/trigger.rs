@@ -206,9 +206,6 @@ pub(super) async fn event_payload(
         Some("reaction_added") => {
             let reaction = nested(event, "reaction")?;
             let actor = id_field(&reaction, "user_id")?;
-            if actor == own_id {
-                return Ok(None);
-            }
             let post_id = id_field(&reaction, "post_id")?;
             let post = api.get(&format!("posts/{post_id}")).await?;
             if id_field(&post, "user_id")? != own_id {

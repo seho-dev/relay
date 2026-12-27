@@ -2,17 +2,19 @@ use relay_sdk::{ActionDef, PluginManifest, TriggerDef, PROTOCOL_VERSION};
 use serde_json::json;
 
 pub(super) fn describe() -> PluginManifest {
-    let post = json!({"type":"object","properties":{
+    let mut post = json!({"type":"object","properties":{
         "postId":{"type":"string","title":"Post ID","description":"ID of the post that contains the mention or received the reaction, not necessarily the thread root."},
         "channelId":{"type":"string","title":"Channel ID","description":"ID of the channel where the post appears. Use this as channelId to look up the channel."},
-        "userId":{"type":"string","title":"Post author ID","description":"ID of the user who wrote the post, not the mentioned user or the reacting user."},
+        "userId":{"type":"string","title":"Post author ID","description":"ID of the user who wrote the post."},
         "rootId":{"type":"string","title":"Thread root post ID","description":"ID of the thread's root post if this post is a reply; empty if this post is the root."},
         "post":{"type":"object","title":"Post","description":"Mattermost post that contains the mention or received the reaction.","properties":{
             "message":{"type":"string","title":"Message","description":"Source text of the post, including any Markdown or @mentions."}
         }}
     }});
     let mut reaction = post.clone();
-    reaction["properties"]["actorUserId"] = json!({"type":"string","title":"Reacting user ID","description":"ID of the user who added the reaction, not the post author."});
+    post["description"] = json!("Fires when another user mentions the connected Mattermost account. Mentioning yourself does not trigger this, including in group DMs.");
+    reaction["description"] = json!("Fires when anyone, including the connected Mattermost account, reacts to a post by that account.");
+    reaction["properties"]["actorUserId"] = json!({"type":"string","title":"Reacting user ID","description":"ID of the user who added the reaction. May match the post author ID."});
     reaction["properties"]["reaction"] = json!({"type":"object","title":"Reaction","description":"Reaction record from the Mattermost event.","properties":{
         "emoji_name":{"type":"string","title":"Emoji name","description":"Mattermost emoji name used for the reaction, not the displayed emoji character."}
     }});

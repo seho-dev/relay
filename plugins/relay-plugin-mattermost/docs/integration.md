@@ -45,7 +45,7 @@ Scope: how the Mattermost plugin authenticates, listens, and what it emits. The 
 - A disconnect or a temporary authentication failure reports `degraded` and reconnects with an exponential backoff from 1 to 60 seconds, reset after a connection that lasted at least 60 seconds.
 - A successful WebSocket authentication reports `healthy`; the first report before connecting is `starting`. Only status changes are reported.
 - `mattermost.mentioned` fires for a `posted` event whose mentions contain the current user id and whose author is somebody else.
-- `mattermost.reaction_added` fires when another user reacts, and only after a REST `GET /posts/{postId}` confirms that the post belongs to the current user.
+- `mattermost.reaction_added` fires when any user reacts, including the authenticated user, and only after a REST `GET /posts/{postId}` confirms that the post belongs to the current user.
 - The payload carries `postId`, `channelId`, `rootId` (an empty string for a root post), `userId`, and the original `post`. A reaction also carries the original `reaction` and `actorUserId`.
 - Events that are invalid, invisible, or oversized are dropped. There is no history pull, cache, webhook, or database, and gaps are not backfilled.
 

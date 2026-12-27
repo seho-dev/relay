@@ -42,7 +42,7 @@ IDs are 26 lowercase alphanumeric characters. Actions are read-only and respect 
 ## Triggers
 
 - `mattermost.mentioned`: a `posted` event whose mentions contain the current user ID and whose author is someone else.
-- `mattermost.reaction_added`: another user adds a reaction, confirmed by a REST lookup that the target post is the user's own.
+- `mattermost.reaction_added`: any user adds a reaction, including the authenticated user, confirmed by a REST lookup that the target post is the user's own.
 
 Triggers receive live events only; missed events are not backfilled. See [integration details](docs/integration.md) for trigger payloads and limits.
 
