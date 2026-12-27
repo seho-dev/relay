@@ -33,6 +33,7 @@ function makeRun(id: string, overrides: Partial<Run> = {}): Run {
     logs: [],
     quickActions: [],
     error: null,
+    createdAt: 1700000000000,
     ...overrides,
   };
 }

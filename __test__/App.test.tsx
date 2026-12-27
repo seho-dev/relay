@@ -1,4 +1,4 @@
-import { expect, open, test, type StubRequest } from "nsh/test";
+import { expect, open, test, type AccessibilityNode, type StubRequest } from "nsh/test";
 import type {
   Instance,
   InstanceState,
@@ -202,6 +202,7 @@ function fixtures() {
       logs: ["demo.produce started", "producing item", "completed"],
       quickActions: [],
       error: null,
+      createdAt: 1700000002000,
     },
     {
       id: "run-done-789012",
@@ -233,6 +234,7 @@ function fixtures() {
       logs: ["finished"],
       quickActions: [],
       error: null,
+      createdAt: 1700000001000,
     },
   ];
 
@@ -405,6 +407,7 @@ function makeNetwork(data: ReturnType<typeof fixtures>) {
           ...data.runs[0],
           id: "run-new-999999",
           trigger: JSON.parse(req.body ?? "{}"),
+          createdAt: 1700000003000,
         };
         data.runs = [created, ...data.runs];
         return { body: created };
@@ -903,4 +906,239 @@ test("recovers automatically when relayd starts after a failed version check", a
   await app.clock?.runFor(2000);
   await app.waitFor("text:/^Connected$/");
   await app.waitFor(offline, { state: "gone" });
+});
+
+function rerunButtons(node: AccessibilityNode | null): AccessibilityNode[] {
+  if (!node) return [];
+  const found: AccessibilityNode[] = [];
+  const walk = (current: AccessibilityNode) => {
+    if (current.label === "Rerun" || (current.role === "button" && current.name === "Rerun")) {
+      found.push(current);
+      return;
+    }
+    for (const child of current.children) walk(child);
+  };
+  walk(node);
+  return found;
+}
+
+function failedRunFixture(): Run {
+  return {
+    id: "run-failed-345678",
+    workflow: fixtures().workflows[0],
+    trigger: { title: "Broken item" },
+    status: "failed",
+    cursor: 1,
+    approveAll: true,
+    resolvedConfig: { message: "Retry message" },
+    steps: [
+      {
+        executionId: "exec-fail-1",
+        id: "produce",
+        status: "completed",
+        error: null,
+        resolvedConfig: { text: "Seed Broken item", count: 1 },
+        output: { produced: true },
+      },
+      {
+        executionId: "exec-fail-2",
+        id: "review",
+        status: "failed",
+        error: "instance disabled",
+        resolvedConfig: { message: "Retry message" },
+        output: null,
+      },
+    ],
+    artifacts: [],
+    logs: ["demo.produce started", "demo.consume failed"],
+    quickActions: [],
+    error: "instance disabled",
+    createdAt: 1700000000500,
+  };
+}
+
+test("Rerun control appears only on the failed step row and posts its stepId", async () => {
+  const data = fixtures();
+  const failedRun = failedRunFixture();
+  data.runs.push(failedRun);
+  const net = makeNetwork(data);
+  const rerunUrl = "POST http://127.0.0.1:3000/api/runs/run-failed-345678/rerun";
+  const updated: Run = {
+    ...failedRun,
+    status: "waiting_approval",
+    approveAll: false,
+    error: null,
+    steps: [failedRun.steps[0]],
+  };
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [rerunUrl]: () => ({ body: updated }),
+    },
+  });
+
+  await app.press("label:Runs");
+  await app.waitFor("Approval required: review");
+  expect(rerunButtons(app.accessibility())).toHaveLength(0);
+
+  await app.press("label:Triage Pipeline run-fail");
+  await app.waitFor("Run failed");
+  const buttons = rerunButtons(app.accessibility());
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].name).toBe("Rerun");
+
+  const rerunLayout = app.layout("Rerun");
+  const reviewRow = app.layout("label:Toggle step review details");
+  const produceRow = app.layout("label:Toggle step produce details");
+  expect(rerunLayout).not.toBeNull();
+  expect(reviewRow).not.toBeNull();
+  expect(produceRow).not.toBeNull();
+  expect(rerunLayout!.y).toBeGreaterThanOrEqual(reviewRow!.y - 2);
+  expect(rerunLayout!.y).toBeLessThan(reviewRow!.y + reviewRow!.height);
+  expect(rerunLayout!.y).toBeGreaterThan(produceRow!.y + produceRow!.height);
+
+  app.onDialog(() => "Cancel");
+  await app.press("Rerun");
+  expect(app.dialogs()).toHaveLength(1);
+  expect(app.dialogs()[0].title).toBe("Rerun this step?");
+  expect(app.dialogs()[0].buttons).toEqual(["Cancel", "Rerun step"]);
+  expect(app.requests().some((r) => r.url.endsWith("/rerun"))).toBe(false);
+
+  app.onDialog(() => "Rerun step");
+  await app.press("Rerun");
+  await app.waitUntil(() =>
+    app.requests().some(
+      (r) => r.method === "POST" && r.url.endsWith("/api/runs/run-failed-345678/rerun"),
+    ),
+  );
+  const rerun = app.requests().find(
+    (r) => r.method === "POST" && r.url.endsWith("/api/runs/run-failed-345678/rerun"),
+  )!;
+  expect(JSON.parse(rerun.body ?? "{}")).toEqual({ stepId: "review" });
+  await app.waitFor("Approval required: review");
+  expect(rerunButtons(app.accessibility())).toHaveLength(0);
+  await app.press("label:Toggle step review details");
+  await app.waitFor("Resolved config");
+  expect(app.texts()).toContain(JSON.stringify(failedRun.resolvedConfig, null, 2));
+});
+
+test("a rerun failure is reported after returning to the same run", async () => {
+  const data = fixtures();
+  data.runs.push(failedRunFixture());
+  const net = makeNetwork(data);
+  const rerunUrl = "POST http://127.0.0.1:3000/api/runs/run-failed-345678/rerun";
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    clock: {},
+    network: {
+      ...net.routes,
+      [rerunUrl]: () => ({ status: 500, delay: 2000, body: { error: "injected" } }),
+    },
+  });
+
+  await app.press("label:Runs");
+  await app.waitFor("label:Triage Pipeline run-fail");
+  await app.press("label:Triage Pipeline run-fail");
+  await app.waitFor("Rerun");
+  app.onDialog(() => "Rerun step");
+  await app.press("Rerun");
+  expect(app.requests().some((r) => r.url.endsWith("/rerun"))).toBe(true);
+  await app.press("label:Workflows");
+  await app.waitFor("Triage Pipeline");
+  await app.press("label:Runs");
+  await app.waitFor("Rerunning…");
+  await app.clock?.runFor(2000);
+  await app.waitFor("Could not rerun step");
+});
+
+test("Unknown rerun warns and sends acknowledgeUnknown only after confirmation", async () => {
+  const data = fixtures();
+  const base = failedRunFixture();
+  const unknownRun: Run = {
+    ...base,
+    status: "unknown",
+    error: "execution outcome unknown",
+    steps: [base.steps[0], { ...base.steps[1], status: "unknown" }],
+  };
+  data.runs.push(unknownRun);
+  const net = makeNetwork(data);
+  const rerunUrl = "POST http://127.0.0.1:3000/api/runs/run-failed-345678/rerun";
+  const updated: Run = {
+    ...unknownRun,
+    status: "waiting_approval",
+    approveAll: false,
+    error: null,
+    steps: [base.steps[0]],
+  };
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: {
+      ...net.routes,
+      [rerunUrl]: () => ({ body: updated }),
+    },
+  });
+
+  await app.press("label:Runs");
+  await app.waitFor("label:Triage Pipeline run-fail");
+  await app.press("label:Triage Pipeline run-fail");
+  await app.waitFor("Execution outcome unknown");
+  expect(rerunButtons(app.accessibility())).toHaveLength(1);
+
+  app.onDialog(() => "Cancel");
+  await app.press("Rerun");
+  expect(app.dialogs()[0].title).toBe("Rerun this step?");
+  expect(app.dialogs()[0].message).toContain("may have already taken effect");
+  expect(app.requests().some((r) => r.url.endsWith("/rerun"))).toBe(false);
+
+  app.onDialog(() => "Rerun step");
+  await app.press("Rerun");
+  await app.waitUntil(() =>
+    app.requests().some((r) => r.url.endsWith("/api/runs/run-failed-345678/rerun")),
+  );
+  const rerun = app.requests().find((r) => r.url.endsWith("/api/runs/run-failed-345678/rerun"))!;
+  expect(JSON.parse(rerun.body ?? "{}")).toEqual({
+    stepId: "review",
+    acknowledgeUnknown: true,
+    expectedExecutionId: "exec-fail-2",
+  });
+});
+
+test("Runs list sorts newest createdAt first regardless of status", async () => {
+  const data = fixtures();
+  const baseRun = data.runs[0];
+  const doneRun = data.runs[1];
+  data.runs = [
+    { ...baseRun, id: "run-mid-wait", status: "waiting_approval", createdAt: 2000 },
+    { ...baseRun, id: "run-old-fail", status: "failed", createdAt: 1000 },
+    { ...doneRun, id: "run-new-done", status: "completed", createdAt: 3000 },
+  ];
+  const net = makeNetwork(data);
+  const app = await open("../App.tsx", {
+    platform: "macos",
+    width: 1280,
+    height: 820,
+    network: net.routes,
+  });
+
+  await app.press("label:Runs");
+  await app.waitFor("label:Triage Pipeline run-new-");
+  await app.waitFor("label:Triage Pipeline run-mid-");
+  await app.waitFor("label:Triage Pipeline run-old-");
+
+  const newest = app.layout("label:Triage Pipeline run-new-");
+  const middle = app.layout("label:Triage Pipeline run-mid-");
+  const oldest = app.layout("label:Triage Pipeline run-old-");
+  expect(newest).not.toBeNull();
+  expect(middle).not.toBeNull();
+  expect(oldest).not.toBeNull();
+  expect(newest!.y).toBeLessThan(middle!.y);
+  expect(middle!.y).toBeLessThan(oldest!.y);
+  expect(app.texts()).toContain("run-new-done");
 });

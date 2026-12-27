@@ -163,6 +163,7 @@ export interface Run {
   logs: string[];
   quickActions: QuickActionRecord[];
   error?: string | null;
+  createdAt: number;
 }
 
 export interface RelayEvent {

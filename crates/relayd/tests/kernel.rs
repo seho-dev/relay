@@ -467,6 +467,8 @@ async fn instances_encryption_reload_and_options() {
     assert!(kernel.options("a", "choices", json!({})).await.is_err());
     assert!(kernel.options("b", "choices", json!({})).await.is_ok());
     kernel.toggle_instance("a").await.unwrap();
+    kernel.shutdown().await;
+    drop(kernel);
     let reopened = Kernel::open(directory.path(), plugin_directory(directory.path()))
         .await
         .unwrap();
@@ -962,6 +964,8 @@ async fn crash_fails_pending_preserves_enabled_and_offline_manifest() {
         .iter()
         .all(|s| s.status == InstanceStatus::Failed));
     std::fs::remove_file(directory.path().join("plugins/demo/plugin.json")).unwrap();
+    kernel.shutdown().await;
+    drop(kernel);
     let reopened = Kernel::open(directory.path(), directory.path().join("plugins"))
         .await
         .unwrap();
@@ -1191,6 +1195,7 @@ async fn reopened_inflight_records_are_unknown_without_replay() {
     )
     .unwrap();
     kernel.shutdown().await;
+    drop(kernel);
     let reopened = Kernel::open(directory.path(), plugin_directory(directory.path()))
         .await
         .unwrap();
@@ -1759,6 +1764,8 @@ async fn listener_health_is_per_instance_runtime_state() {
         .all(|row| !row.contains("listenerHealth") && !row.contains("healthy")));
 
     kernel.shutdown().await;
+    drop(client);
+    drop(kernel);
     let reopened = Kernel::open(directory.path(), plugin_directory(directory.path()))
         .await
         .unwrap();
@@ -1847,6 +1854,7 @@ async fn early_startup_burst_waits_for_the_instance_restored_later() {
         .save_workflow(burst_workflow("burst", "a", "b"), true)
         .unwrap();
     kernel.shutdown().await;
+    drop(kernel);
     // On the reopen the burst of "a" is sent while "b" is not started yet.
     let reopened = Kernel::open(directory.path(), plugin_directory(directory.path()))
         .await
@@ -2049,6 +2057,8 @@ async fn plugin_installation_preserves_layout_and_removes_on_restart() {
         .assert_json(json!([installed]))
         .await;
     kernel.shutdown().await;
+    drop(client);
+    drop(kernel);
 
     let kernel = Kernel::open(&data, &root).await.unwrap();
     let client = TestClient::new(relayd::web::app(kernel.clone()));
@@ -2082,6 +2092,8 @@ async fn plugin_installation_preserves_layout_and_removes_on_restart() {
     assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
     assert!(data.join("manifests/demo.json").is_file());
     kernel.shutdown().await;
+    drop(client);
+    drop(kernel);
 
     let kernel = Kernel::open(&data, &root).await.unwrap();
     assert!(kernel.plugin_states().is_empty());
@@ -2160,6 +2172,8 @@ async fn plugin_installation_rejects_invalid_uploads_and_allows_manual_removal()
     assert!(manual.is_dir());
     assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
     kernel.shutdown().await;
+    drop(client);
+    drop(kernel);
 
     let kernel = Kernel::open(data, &root).await.unwrap();
     assert!(kernel.plugin_states().is_empty());
@@ -2178,4 +2192,253 @@ async fn plugin_installation_rejects_invalid_uploads_and_allows_manual_removal()
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn rerun_failed_step_requires_exact_cursor_and_preserves_history() {
+    use poem::http::StatusCode;
+
+    let (_directory, kernel, _) = setup().await;
+    let client = TestClient::new(relayd::web::app(kernel.clone()));
+    let mut flow = workflow();
+    flow.trigger = None;
+    flow.steps.truncate(4);
+    flow.steps.remove(1); // drop the conditional skip step, keep produce, consume and last
+    flow.steps[0].params = json!({"text":"seed","count":1});
+    flow.steps[1].params = json!({"message":"from definition"});
+    flow.steps[2].execution_mode = ExecutionMode::Auto;
+    kernel.save_workflow(flow, true).unwrap();
+
+    let run = kernel.start_run("flow", json!({})).await.unwrap();
+    assert_eq!(run.status, RunStatus::WaitingApproval);
+    assert_eq!(run.cursor, 1);
+    client
+        .post(format!(
+            "/api/runs/{}/quick-actions/demo.quick_note",
+            run.id
+        ))
+        .body_json(&json!({"instanceId":"a","params":{"note":"seed"}}))
+        .send()
+        .await
+        .assert_status_is_ok();
+    client
+        .patch(format!("/api/runs/{}/draft", run.id))
+        .body_json(&json!({"stepId":"consume","resolvedConfig":{"message":"edited draft"}}))
+        .send()
+        .await
+        .assert_status_is_ok();
+
+    // A disabled instance fails definitively without killing the plugin process.
+    kernel.toggle_instance("b").await.unwrap();
+    let response = client
+        .post(format!("/api/runs/{}/resume", run.id))
+        .body_json(&json!({"stepId":"consume","mode":"all"}))
+        .send()
+        .await;
+    response.assert_status_is_ok();
+    let failed: Run = response.0.into_body().into_json().await.unwrap();
+    assert_eq!(failed.status, RunStatus::Failed);
+    assert_eq!(failed.cursor, 1);
+    assert!(failed.approve_all);
+    assert_eq!(
+        failed.resolved_config,
+        Some(json!({"message":"edited draft"}))
+    );
+    assert_eq!(failed.steps[1].status, StepStatus::Failed);
+    assert_eq!(failed.quick_actions.len(), 1);
+    let old_execution_id = failed.steps[1].execution_id.clone().unwrap();
+
+    let rerun_url = format!("/api/runs/{}/rerun", failed.id);
+    for body in [
+        json!({}),
+        json!({"stepId":"consume","mode":"all"}),
+        json!({"stepId":"produce"}),
+    ] {
+        client
+            .post(rerun_url.clone())
+            .body_json(&body)
+            .send()
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+
+    kernel.toggle_instance("b").await.unwrap();
+    let response = client
+        .post(rerun_url)
+        .body_json(&json!({"stepId":"consume"}))
+        .send()
+        .await;
+    response.assert_status_is_ok();
+    let rerun: Run = response.0.into_body().into_json().await.unwrap();
+    assert_eq!(rerun.id, failed.id);
+    assert_eq!(rerun.status, RunStatus::WaitingApproval);
+    assert_eq!(rerun.cursor, 1);
+    assert!(!rerun.approve_all);
+    assert_eq!(
+        rerun.resolved_config,
+        Some(json!({"message":"edited draft"}))
+    );
+    assert_eq!(
+        serde_json::to_value(&rerun.workflow).unwrap(),
+        serde_json::to_value(&failed.workflow).unwrap()
+    );
+    assert_eq!(rerun.trigger, failed.trigger);
+    assert_eq!(
+        serde_json::to_value(&rerun.artifacts).unwrap(),
+        serde_json::to_value(&failed.artifacts).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&rerun.quick_actions).unwrap(),
+        serde_json::to_value(&failed.quick_actions).unwrap()
+    );
+    assert!(failed.logs.iter().all(|log| rerun.logs.contains(log)));
+    assert_eq!(
+        serde_json::to_value(&rerun.steps[0]).unwrap(),
+        serde_json::to_value(&failed.steps[0]).unwrap()
+    );
+    assert_eq!(rerun.steps.len(), 1);
+
+    let response = client
+        .post(format!("/api/runs/{}/resume", rerun.id))
+        .body_json(&json!({"stepId":"consume","mode":"step"}))
+        .send()
+        .await;
+    response.assert_status_is_ok();
+    let completed: Run = response.0.into_body().into_json().await.unwrap();
+    assert_eq!(completed.status, RunStatus::Completed);
+    assert_eq!(completed.cursor, 3);
+    assert_eq!(completed.steps.len(), 3);
+    assert_eq!(
+        serde_json::to_value(&completed.steps[0]).unwrap(),
+        serde_json::to_value(&failed.steps[0]).unwrap()
+    );
+    assert_eq!(completed.steps[1].status, StepStatus::Completed);
+    assert_eq!(completed.steps[1].output, json!({"message":"edited draft"}));
+    assert_ne!(
+        completed.steps[1].execution_id.as_deref(),
+        Some(old_execution_id.as_str())
+    );
+    assert_eq!(completed.steps[2].id, "last");
+    assert_eq!(completed.steps[2].status, StepStatus::Completed);
+    assert_eq!(completed.steps[2].output, json!({"message":"last"}));
+    assert_eq!(
+        serde_json::to_value(&completed.artifacts).unwrap(),
+        serde_json::to_value(&failed.artifacts).unwrap()
+    );
+    assert_eq!(
+        completed
+            .logs
+            .iter()
+            .filter(|log| log.contains("demo.produce started"))
+            .count(),
+        1,
+        "an earlier successful step must not be replayed"
+    );
+    assert_eq!(
+        completed
+            .logs
+            .iter()
+            .filter(|log| log.contains("demo.consume started"))
+            .count(),
+        2,
+        "the retried step and the downstream step each run once"
+    );
+    client
+        .post(format!("/api/runs/{}/rerun", completed.id))
+        .body_json(&json!({"stepId":"consume"}))
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    client
+        .post(format!("/api/runs/{}/archive", completed.id))
+        .send()
+        .await
+        .assert_status_is_ok();
+    client
+        .post(format!("/api/runs/{}/rerun", completed.id))
+        .body_json(&json!({"stepId":"consume"}))
+        .send()
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+
+    let mut instance = kernel
+        .instances()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id == "a")
+        .unwrap();
+    instance.timeout_seconds = Some(1);
+    kernel.save_instance(instance.clone(), false).await.unwrap();
+    kernel
+        .save_workflow(delayed_workflow("hanging", "a", 1500), true)
+        .unwrap();
+    let unknown = kernel.start_run("hanging", json!({})).await.unwrap();
+    assert_eq!(unknown.status, RunStatus::Unknown);
+    assert_eq!(unknown.steps[0].status, StepStatus::Unknown);
+    let unknown_execution_id = unknown.steps[0].execution_id.clone().unwrap();
+    let unknown_url = format!("/api/runs/{}/rerun", unknown.id);
+    for body in [
+        json!({"stepId":"produce"}),
+        json!({"stepId":"produce","acknowledgeUnknown":true}),
+        json!({"stepId":"produce","acknowledgeUnknown":true,"expectedExecutionId":"stale"}),
+        json!({"stepId":"wrong","acknowledgeUnknown":true,"expectedExecutionId":unknown_execution_id}),
+    ] {
+        client
+            .post(unknown_url.clone())
+            .body_json(&body)
+            .send()
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // The timeout did not take down the plugin; restoring the default deadline
+    // lets the acknowledged rerun finish deterministically.
+    instance.timeout_seconds = None;
+    kernel.save_instance(instance, false).await.unwrap();
+    assert_eq!(kernel.plugin_states()[0].status, PluginStatus::Ready);
+    let response = client
+        .post(unknown_url)
+        .body_json(&json!({
+            "stepId":"produce",
+            "acknowledgeUnknown":true,
+            "expectedExecutionId":unknown_execution_id
+        }))
+        .send()
+        .await;
+    response.assert_status_is_ok();
+    let retried: Run = response.0.into_body().into_json().await.unwrap();
+    assert_eq!(retried.id, unknown.id);
+    assert_eq!(retried.status, RunStatus::Completed);
+    assert_eq!(
+        serde_json::to_value(&retried.workflow).unwrap(),
+        serde_json::to_value(&unknown.workflow).unwrap()
+    );
+    assert_eq!(retried.trigger, unknown.trigger);
+    assert!(unknown.logs.iter().all(|log| retried.logs.contains(log)));
+    assert_ne!(
+        retried.steps[0].execution_id.as_deref(),
+        Some(unknown_execution_id.as_str())
+    );
+    assert_eq!(retried.steps[0].output["params"]["text"], "delayed");
+}
+
+#[tokio::test]
+async fn runs_are_returned_newest_first_with_created_at() {
+    let (_directory, kernel, _) = setup().await;
+    let mut flow = workflow();
+    flow.trigger = None;
+    flow.steps.truncate(1);
+    flow.steps[0].params = json!({});
+    kernel.save_workflow(flow, true).unwrap();
+
+    let first = kernel.start_run("flow", json!({})).await.unwrap();
+    let second = kernel.start_run("flow", json!({})).await.unwrap();
+    assert!(first.created_at > 0);
+    assert!(second.created_at >= first.created_at);
+
+    // Archiving the earlier run updates its row in place without changing rowid order.
+    kernel.archive(&first.id).await.unwrap();
+
+    let runs = kernel.runs().unwrap();
+    let ids: Vec<&str> = runs.iter().map(|run| run.id.as_str()).collect();
+    assert_eq!(ids, vec![second.id.as_str(), first.id.as_str()]);
 }

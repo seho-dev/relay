@@ -20,9 +20,17 @@ fn log_fits(logs: &[String], log: &str) -> bool {
         && logs.iter().map(String::len).sum::<usize>() + log.len() <= MAX_RUN_LOG_BYTES
 }
 
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
 impl Kernel {
     pub fn runs(&self) -> Result<Vec<Run>> {
-        self.store.list("runs")
+        self.store.list_desc("runs")
     }
     pub fn run(&self, id: &str) -> Result<Run> {
         self.store.get("runs", id)
@@ -63,6 +71,7 @@ impl Kernel {
             logs: vec![],
             quick_actions: vec![],
             error: None,
+            created_at: now_millis(),
         };
         let lock = self.run_lock(&run.id).await;
         let _guard = lock.lock().await;
@@ -338,6 +347,59 @@ impl Kernel {
         run.approve_all = mode == "all";
         self.advance(&mut run, true).await?;
         Ok(run)
+    }
+    pub async fn rerun(
+        self: &Arc<Self>,
+        id: &str,
+        step_id: &str,
+        acknowledge_unknown: bool,
+        expected_execution_id: Option<String>,
+    ) -> Result<Run> {
+        let guard = self
+            .run_lock(id)
+            .await
+            .try_lock_owned()
+            .context("run is busy")?;
+        let kernel = self.clone();
+        let (id, step_id) = (id.to_owned(), step_id.to_owned());
+        self.operations
+            .run(async move {
+                let _guard = guard;
+                let mut run = kernel.run(&id)?;
+                let expected_status = match run.status {
+                    RunStatus::Failed => StepStatus::Failed,
+                    RunStatus::Unknown => StepStatus::Unknown,
+                    _ => anyhow::bail!("run is not failed or unknown"),
+                };
+                let result = run.steps.get(run.cursor).filter(|result| {
+                    result.id == step_id && result.status == expected_status
+                });
+                ensure!(
+                    run.workflow
+                        .steps
+                        .get(run.cursor)
+                        .is_some_and(|step| step.id == step_id),
+                    "stepId does not match current step"
+                );
+                let result = result.context("stepId does not match current failed or unknown result")?;
+                if run.status == RunStatus::Unknown {
+                    ensure!(
+                        acknowledge_unknown,
+                        "acknowledgeUnknown must be true to rerun a step with an unknown outcome"
+                    );
+                    ensure!(
+                        expected_execution_id.is_some() && expected_execution_id == result.execution_id,
+                        "expectedExecutionId does not match current unknown attempt; refresh the run before rerunning"
+                    );
+                }
+                run.steps.truncate(run.cursor);
+                run.error = None;
+                run.approve_all = false;
+                run.status = RunStatus::Running;
+                kernel.advance(&mut run, false).await?;
+                Ok(run)
+            })
+            .await
     }
     pub async fn archive(&self, id: &str) -> Result<Run> {
         let lock = self.run_lock(id).await;

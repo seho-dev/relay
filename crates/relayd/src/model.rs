@@ -148,6 +148,7 @@ pub struct Run {
     pub logs: Vec<String>,
     pub quick_actions: Vec<QuickActionRecord>,
     pub error: Option<String>,
+    pub created_at: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

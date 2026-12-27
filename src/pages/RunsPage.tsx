@@ -1,14 +1,14 @@
 import { cleanup, Clipboard, computed, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
-import { archiveRun, executeQuickAction, getRun, resumeRun, runEndedByCondition, runStepStatus, saveRunDraft } from "../api/runs";
+import { archiveRun, executeQuickAction, getRun, rerunRun, resumeRun, runEndedByCondition, runStepStatus, saveRunDraft } from "../api/runs";
 import {
   buildSubmissionPayload,
   initFormValues,
   validateFormValues,
 } from "../api/schema";
-import type { ActionDef, QuickActionDef, Run, RunStatus } from "../api/types";
+import type { ActionDef, QuickActionDef, Run } from "../api/types";
 import { SchemaForm } from "../components/SchemaForm";
 import { route } from "../store/app";
-import { isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
+import { hasLoaded, isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
 import { instanceMap, instances, instanceStateMap } from "../store/instances";
 import { pluginMap } from "../store/plugins";
 import { runs, upsertRun } from "../store/runs";
@@ -21,6 +21,7 @@ import {
   Badge,
   Button,
   CodeBlock,
+  confirmAction,
   EmptyState,
   Icon,
   Input,
@@ -36,6 +37,15 @@ import {
 } from "../ui";
 
 const selectedRunId = signal<string | null>(null);
+// Keep the lock if the user leaves Runs while the dialog or request is pending.
+const pendingRunActions = signal(new Map<string, "archive" | "confirm-rerun" | "rerun">());
+
+function canRerunStep(run: Run, index: number, stepId: string): boolean {
+  const result = run.steps[index];
+  return (run.status === "failed" || run.status === "unknown") && index === run.cursor &&
+    run.workflow.steps[index]?.id === stepId && result?.id === stepId && result.status === run.status &&
+    (run.status !== "unknown" || Boolean(result.executionId));
+}
 
 type StatusFilter =
   | "all"
@@ -56,15 +66,21 @@ const STATUS_FILTERS: { id: StatusFilter; label: string }[] = [
   { id: "archived", label: "Archived" },
 ];
 
-const STATUS_SORT_RANK: Record<RunStatus, number> = {
-  waiting_approval: 0,
-  running: 1,
-  failed: 2,
-  unknown: 3,
-  completed: 4,
-  filtered: 5,
-  archived: 6,
-};
+function compareRunsByNewest(a: Run, b: Run): number {
+  return b.createdAt - a.createdAt;
+}
+
+function formatRunTime(timestamp: number): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const now = new Date();
+  const datePart =
+    date.getFullYear() === now.getFullYear()
+      ? `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+      : `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  return `${datePart} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
 
 interface AvailableQuickAction {
   key: string;
@@ -542,7 +558,6 @@ export function RunsPage(props: {
   const query = signal("");
   const activeTab = signal("steps");
   const expandedSteps = signal<Record<string, boolean>>({});
-  const archiving = signal(false);
   let disposed = false;
   let runRequest: AbortController | undefined;
   cleanup(() => {
@@ -570,10 +585,12 @@ export function RunsPage(props: {
     }
   };
 
+  const sortedRuns = computed(() => [...runs()].sort(compareRunsByNewest));
+
   effect(() => {
     refreshVersion();
     untracked(() => {
-      const list = runs();
+      const list = sortedRuns();
       if (!list.some((run) => run.id === selectedRunId())) {
         selectedRunId.set(list[0]?.id ?? null);
       }
@@ -597,7 +614,7 @@ export function RunsPage(props: {
   const filteredRuns = computed(() => {
     const f = filter();
     const q = query().trim().toLowerCase();
-    return runs()
+    return sortedRuns()
       .filter((run) => {
         if (f === "failed") {
           return run.status === "failed" || run.status === "unknown";
@@ -611,11 +628,6 @@ export function RunsPage(props: {
           run.workflow.name.toLowerCase().includes(q) ||
           run.id.toLowerCase().includes(q)
         );
-      })
-      .sort((a, b) => {
-        const rankDiff = STATUS_SORT_RANK[a.status] - STATUS_SORT_RANK[b.status];
-        if (rankDiff !== 0) return rankDiff;
-        return b.id.localeCompare(a.id);
       });
   });
 
@@ -624,31 +636,60 @@ export function RunsPage(props: {
     if (!id) return null;
     return runs().find((r) => r.id === id) ?? null;
   });
+  const pendingAction = () => pendingRunActions().get(JSON.stringify([serverUrl(), selectedRunId()]));
+  const canArchive = (run: Run) => run.status !== "running" && run.status !== "archived";
 
   const toggleStepExpand = (stepId: string) => {
     animateNextLayout(MOTION.fast);
     expandedSteps.update((prev) => ({ ...prev, [stepId]: !prev[stepId] }));
   };
 
-  const handleArchive = async () => {
+  const handleRunAction = async (rerun?: { stepId: string; index: number }) => {
     const run = currentRun();
-    if (!run || archiving()) return;
+    if (disposed || !hasLoaded() || !run || pendingAction()) return;
+    if (rerun ? !canRerunStep(run, rerun.index, rerun.stepId) : !canArchive(run)) return;
     const base = serverUrl();
-    archiving.set(true);
+    const key = JSON.stringify([base, run.id]);
+    pendingRunActions.update((actions) => new Map(actions).set(key, rerun ? "confirm-rerun" : "archive"));
     try {
-      const updated = await archiveRun(base, run.id);
+      const acknowledgeUnknown = run.status === "unknown";
+      const executionId = rerun ? run.steps[rerun.index]?.executionId : undefined;
+      if (rerun) {
+        const { index, stepId } = rerun;
+        const confirmed = await confirmAction({
+          title: "Rerun this step?",
+          description: `Step: ${stepId}\n\n${acknowledgeUnknown
+            ? "The previous attempt may have already taken effect. Rerunning could repeat external actions."
+            : "Earlier successful steps won’t run again."}`,
+          confirmLabel: "Rerun step",
+          destructive: acknowledgeUnknown,
+        });
+        if (!confirmed || disposed || route().page !== "runs" || !hasLoaded() || serverUrl() !== base) return;
+        const latest = currentRun();
+        if (latest?.id !== run.id || latest.status !== run.status || !canRerunStep(latest, index, stepId) ||
+          latest.steps[index]?.executionId !== executionId) return;
+        pendingRunActions.update((actions) => new Map(actions).set(key, "rerun"));
+      }
+      const updated = rerun
+        ? await rerunRun(base, run.id, rerun.stepId, acknowledgeUnknown ? executionId ?? undefined : undefined)
+        : await archiveRun(base, run.id);
       if (serverUrl() !== base) return;
       upsertRun(updated);
-      pushToast("info", "Run archived");
+      if (!rerun) pushToast("info", "Run archived");
     } catch (error) {
       if (serverUrl() !== base) return;
+      if (rerun && (route().page !== "runs" || selectedRunId() !== run.id)) return;
       pushToast(
         "error",
-        "Could not archive run",
+        rerun ? "Could not rerun step" : "Could not archive run",
         error instanceof Error ? error.message : String(error),
       );
     } finally {
-      if (!disposed) archiving.set(false);
+      pendingRunActions.update((actions) => {
+        const next = new Map(actions);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -757,7 +798,7 @@ export function RunsPage(props: {
                   >
                     <View class="flex-row items-center justify-between gap-2">
                       <Text
-                        numberOfLines={1}
+                        style={{ numberOfLines: 1 }}
                         class="text-sm font-medium text-foreground min-w-0 flex-1"
                       >
                         {run().workflow.name}
@@ -765,10 +806,13 @@ export function RunsPage(props: {
                       <StatusBadge status={run().status} compact />
                     </View>
                     <View class="flex-row items-center justify-between gap-2">
-                      <Text class="font-mono text-xs text-muted-foreground">
-                        {run().id.slice(0, 8)}
+                      <Text
+                        style={{ numberOfLines: 1 }}
+                        class="font-mono text-xs text-muted-foreground tabular-nums min-w-0 flex-1"
+                      >
+                        {`${run().id.slice(0, 8)} · ${formatRunTime(run().createdAt)}`}
                       </Text>
-                      <Text class="text-xs text-muted-foreground tabular-nums">
+                      <Text class="text-xs text-muted-foreground tabular-nums shrink-0">
                         {`${run().steps.length}/${run().workflow.steps.length} steps`}
                       </Text>
                     </View>
@@ -802,7 +846,7 @@ export function RunsPage(props: {
                   </View>
                   <View class="flex-row items-center gap-2">
                     <Text
-                      selectable
+                      style={{ userSelect: "text" }}
                       class="font-mono text-xs text-muted-foreground"
                     >
                       {run().id}
@@ -814,18 +858,17 @@ export function RunsPage(props: {
                       accessibilityLabel="Copy run ID"
                       onPress={() => void copyText(run().id, "run ID")}
                     />
+                    <Text class="text-xs text-muted-foreground tabular-nums">
+                      {formatRunTime(run().createdAt)}
+                    </Text>
                   </View>
                 </View>
                 <Button
                   variant="outline"
                   size="sm"
-                  label={archiving() ? "Archiving…" : "Archive"}
-                  disabled={
-                    archiving() ||
-                    run().status === "running" ||
-                    run().status === "archived"
-                  }
-                  onPress={() => void handleArchive()}
+                  label={pendingAction() === "archive" ? "Archiving…" : "Archive"}
+                  disabled={!hasLoaded() || Boolean(pendingAction()) || !canArchive(run())}
+                  onPress={() => void handleRunAction()}
                 />
               </View>
 
@@ -869,39 +912,52 @@ export function RunsPage(props: {
                               Boolean(expandedSteps()[`${run().id}:${step().id}`]);
                             return (
                               <View class="rounded-(--radius) border border-border bg-card overflow-hidden">
-                                <View
-                                  role="button"
-                                  accessibilityLabel={`Toggle step ${step().id} details`}
-                                  onPress={() =>
-                                    toggleStepExpand(`${run().id}:${step().id}`)
-                                  }
-                                  class="flex-row items-center justify-between gap-3 px-4 py-3 hover:bg-muted/40 transition-colors duration-120"
-                                >
-                                  <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
-                                    <Text class="font-mono text-xs text-muted-foreground tabular-nums">
-                                      {String(idx() + 1).padStart(2, "0")}
-                                    </Text>
-                                    <Text class="font-mono text-xs font-medium text-foreground">
-                                      {step().id}
-                                    </Text>
-                                    <Text
-                                      numberOfLines={1}
-                                      class="text-xs text-muted-foreground min-w-0"
-                                    >
-                                      {step().actionId}
-                                    </Text>
-                                    <If when={step().executionMode === "manual"}>
-                                      <Badge label="Manual" variant="outline" />
-                                    </If>
+                                <View class="flex-row items-center">
+                                  <View
+                                    role="button"
+                                    accessibilityLabel={`Toggle step ${step().id} details`}
+                                    accessibilityState={{ expanded: expanded() }}
+                                    onPress={() =>
+                                      toggleStepExpand(`${run().id}:${step().id}`)
+                                    }
+                                    class="flex-1 min-w-0 flex-row items-center justify-between gap-3 px-4 py-3 hover:bg-muted/40 transition-colors duration-120"
+                                  >
+                                    <View class="flex-row items-center gap-2.5 min-w-0 flex-1">
+                                      <Text class="font-mono text-xs text-muted-foreground tabular-nums">
+                                        {String(idx() + 1).padStart(2, "0")}
+                                      </Text>
+                                      <Text class="font-mono text-xs font-medium text-foreground">
+                                        {step().id}
+                                      </Text>
+                                      <Text
+                                        style={{ numberOfLines: 1 }}
+                                        class="text-xs text-muted-foreground min-w-0"
+                                      >
+                                        {step().actionId}
+                                      </Text>
+                                      <If when={step().executionMode === "manual"}>
+                                        <Badge label="Manual" variant="outline" />
+                                      </If>
+                                    </View>
+                                    <View class="flex-row items-center gap-2 shrink-0">
+                                      <StatusBadge status={status()} compact />
+                                      <Icon
+                                        name={expanded() ? "chevron-up" : "chevron-down"}
+                                        size={14}
+                                        color="muted-foreground"
+                                      />
+                                    </View>
                                   </View>
-                                  <View class="flex-row items-center gap-2 shrink-0">
-                                    <StatusBadge status={status()} compact />
-                                    <Icon
-                                      name={expanded() ? "chevron-up" : "chevron-down"}
-                                      size={14}
-                                      color="muted-foreground"
+                                  <If when={hasLoaded() && canRerunStep(run(), idx(), step().id)}>
+                                    <Button
+                                      variant="outline"
+                                      size="xs"
+                                      class="mr-4 min-w-24 duration-120 motion-reduce:transition-none"
+                                      label={pendingAction() === "rerun" ? "Rerunning…" : "Rerun"}
+                                      disabled={Boolean(pendingAction())}
+                                      onPress={() => void handleRunAction({ stepId: step().id, index: idx() })}
                                     />
-                                  </View>
+                                  </If>
                                 </View>
 
                                 <If when={expanded()}>
@@ -915,7 +971,9 @@ export function RunsPage(props: {
                                       title={status() === "not_run" ? "Configured parameters" : "Resolved config"}
                                       compact
                                       content={JSON.stringify(
-                                        result()?.resolvedConfig ?? step().params,
+                                        (status() === "waiting_approval"
+                                          ? run().resolvedConfig
+                                          : result()?.resolvedConfig) ?? step().params,
                                         null,
                                         2,
                                       )}
@@ -980,7 +1038,7 @@ export function RunsPage(props: {
                                     {String(index() + 1)}
                                   </Text>
                                   <Text
-                                    selectable
+                                    style={{ userSelect: "text" }}
                                     class="flex-1 font-mono text-xs text-foreground"
                                   >
                                     {line()}

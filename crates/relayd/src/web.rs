@@ -328,6 +328,32 @@ async fn resume(
 ) -> poem::Result<Json<Run>> {
     api(k.resume(&id, &value.step_id, &value.mode).await)
 }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Rerun {
+    Step {
+        #[serde(rename = "stepId")]
+        step_id: String,
+        #[serde(rename = "acknowledgeUnknown", default)]
+        acknowledge_unknown: bool,
+        #[serde(rename = "expectedExecutionId")]
+        expected_execution_id: Option<String>,
+    },
+}
+#[handler]
+async fn rerun(
+    Data(k): Data<&Arc<Kernel>>,
+    Path(id): Path<String>,
+    Json(Rerun::Step {
+        step_id,
+        acknowledge_unknown,
+        expected_execution_id,
+    }): Json<Rerun>,
+) -> poem::Result<Json<Run>> {
+    api(k
+        .rerun(&id, &step_id, acknowledge_unknown, expected_execution_id)
+        .await)
+}
 #[handler]
 async fn archive(Data(k): Data<&Arc<Kernel>>, Path(id): Path<String>) -> poem::Result<Json<Run>> {
     api(k.archive(&id).await)
@@ -415,6 +441,7 @@ pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
         .at("/api/runs/:id", get(run))
         .at("/api/runs/:id/draft", poem::patch(draft))
         .at("/api/runs/:id/resume", post(resume))
+        .at("/api/runs/:id/rerun", post(rerun))
         .at("/api/runs/:id/archive", post(archive))
         .at("/api/runs/:id/quick-actions/:action_id", post(quick))
         .at(

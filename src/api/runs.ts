@@ -50,6 +50,16 @@ export function resumeRun(
   );
 }
 
+export function rerunRun(base: string, id: string, stepId: string, expectedExecutionId?: string) {
+  return requestJson<Run>(
+    base,
+    `/api/runs/${encodeURIComponent(id)}/rerun`,
+    jsonInit("POST", expectedExecutionId
+      ? { stepId, acknowledgeUnknown: true, expectedExecutionId }
+      : { stepId }),
+  );
+}
+
 export function archiveRun(base: string, id: string) {
   return requestJson<Run>(base, `/api/runs/${encodeURIComponent(id)}/archive`, {
     method: "POST",

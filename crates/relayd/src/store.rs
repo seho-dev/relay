@@ -80,6 +80,13 @@ impl Store {
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
+    pub fn list_desc<T: DeserializeOwned>(&self, table: &str) -> Result<Vec<T>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare(&format!("SELECT data FROM {table} ORDER BY rowid DESC"))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
     pub fn delete(&self, table: &str, id: &str) -> Result<()> {
         ensure!(
             self.db
