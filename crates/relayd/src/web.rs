@@ -3,6 +3,8 @@ use crate::{
     installations::InstallationIssue,
     model::*,
     process::validate_plugin_id,
+    proxy::validate_proxy_url,
+    settings::{ProxyPatch, Settings, SettingsDurabilityUnconfirmed, SettingsPatch},
     Kernel,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -62,6 +64,62 @@ async fn plugins(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<relay_sdk::PluginManif
 #[handler]
 async fn plugin_states(Data(k): Data<&Arc<Kernel>>) -> Json<Vec<PluginState>> {
     Json(k.plugin_states())
+}
+
+fn settings_store_error(error: anyhow::Error) -> poem::Error {
+    eprintln!("settings: {error:#}");
+    if error.is::<SettingsDurabilityUnconfirmed>() {
+        return poem::Error::from_string(
+            SettingsDurabilityUnconfirmed.to_string(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        );
+    }
+    poem::Error::from_status(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[handler]
+async fn settings(Data(k): Data<&Arc<Kernel>>) -> Json<Settings> {
+    Json(k.settings.snapshot())
+}
+
+#[handler]
+async fn update_settings(
+    Data(k): Data<&Arc<Kernel>>,
+    body: poem::Result<Json<SettingsPatch>>,
+) -> poem::Result<Json<Settings>> {
+    let Json(patch) =
+        body.map_err(|error| poem::Error::from_string("invalid settings request", error.status()))?;
+    if let SettingsPatch::Fields {
+        proxy:
+            Some(ProxyPatch::Fields {
+                url,
+                plugins: plugin_updates,
+            }),
+    } = &patch
+    {
+        if let Some(url) = url {
+            api(validate_proxy_url(url.as_deref()))?;
+        }
+        for id in plugin_updates.keys() {
+            api(validate_plugin_id(id))?;
+        }
+        for (id, enabled) in plugin_updates {
+            if !k.plugins.contains_key(id)
+                && !k.plugin_failures.contains_key(id)
+                && !k.installations.contains(id).map_err(settings_store_error)?
+                && (*enabled || !k.settings.has_proxy_plugin(id))
+            {
+                return Err(poem::Error::from_string(
+                    "unknown plugin",
+                    StatusCode::NOT_FOUND,
+                ));
+            }
+        }
+    }
+    k.settings
+        .update(patch)
+        .map(Json)
+        .map_err(settings_store_error)
 }
 
 fn installation_error(error: anyhow::Error) -> poem::Error {
@@ -331,6 +389,7 @@ async fn static_asset(Path(path): Path<String>) -> poem::Result<Response> {
 pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
     Route::new()
         .at("/api/version", get(version))
+        .at("/api/settings", get(settings).patch(update_settings))
         .at("/api/plugins", get(plugins))
         .at("/api/plugin-states", get(plugin_states))
         .at("/api/plugin-installations", get(plugin_installations))
@@ -358,6 +417,10 @@ pub fn app(kernel: Arc<Kernel>) -> impl poem::Endpoint {
         .at("/api/runs/:id/resume", post(resume))
         .at("/api/runs/:id/archive", post(archive))
         .at("/api/runs/:id/quick-actions/:action_id", post(quick))
+        .at(
+            "/api/*path",
+            poem::endpoint::make_sync(|_| StatusCode::NOT_FOUND),
+        )
         .at("/ws", get(ws))
         .at("/*path", get(static_asset))
         .data(kernel)

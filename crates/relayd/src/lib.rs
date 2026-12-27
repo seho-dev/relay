@@ -6,6 +6,8 @@ pub mod model;
 mod operations;
 mod plugins;
 pub mod process;
+mod proxy;
+mod settings;
 mod store;
 pub mod template;
 pub mod web;
@@ -29,6 +31,7 @@ pub struct Kernel {
     instances_lock: RwLock<()>,
     operations: operations::Operations,
     runs: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    settings: settings::SettingsStore,
 }
 
 impl Kernel {
@@ -43,8 +46,10 @@ impl Kernel {
         self.operations.drain().await;
     }
     pub async fn open(path: impl AsRef<Path>, plugins: impl AsRef<Path>) -> Result<Arc<Self>> {
-        let data = path.as_ref();
+        let settings = settings::SettingsStore::open(path.as_ref())?;
+        let data = settings.directory();
         let store = Store::open(data)?;
+        let startup_proxy = settings.snapshot().proxy;
         let cache = data.join("manifests");
         let (installations, directories) =
             installations::Installations::open(plugins.as_ref(), &cache)?;
@@ -53,7 +58,7 @@ impl Kernel {
         let (tx, mut rx) = mpsc::channel::<TriggerEvent>(128);
         let (events, _) = broadcast::channel(256);
         let (plugins, plugin_failures) =
-            process::discover(directories, &cache, tx, events.clone()).await?;
+            process::discover(directories, &cache, tx, events.clone(), &startup_proxy).await?;
         let kernel = Arc::new(Self {
             store,
             installations,
@@ -65,6 +70,7 @@ impl Kernel {
             instances_lock: RwLock::new(()),
             operations: operations::Operations::default(),
             runs: Mutex::new(HashMap::new()),
+            settings,
         });
         for instance in instances {
             if instance.enabled {

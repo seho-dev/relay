@@ -1,5 +1,7 @@
 import { batch, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
 import { listPluginInstallations, uninstallPlugin, uploadPlugin } from "../api/plugins";
+import { setPluginProxy } from "../api/proxy";
+import { ProxySettingsStatus } from "../components/ProxySettingsStatus";
 import { navigateTo, startCreateInstance } from "../store/app";
 import { isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
 import { instances } from "../store/instances";
@@ -10,6 +12,7 @@ import {
   replacePluginInstallations,
   restartRequiredInstallations,
 } from "../store/plugins";
+import { createProxySettings } from "../store/proxy";
 import { pushToast } from "../store/toasts";
 import {
   Alert,
@@ -24,6 +27,7 @@ import {
   PageHeader,
   SectionCard,
   StatusBadge,
+  Switch,
   type StatusKind,
 } from "../ui";
 
@@ -89,6 +93,29 @@ export function PluginsPage(props: {
     if (!id) return null;
     return pluginViews().find((p) => p.id === id) ?? null;
   });
+
+  const proxy = createProxySettings();
+  const proxySaving = signal<string | null>(null);
+  const proxyResult = signal<{ base: string; id: string; checked: boolean; saved: boolean } | null>(null);
+  const currentProxyResult = () => {
+    const feedback = proxyResult();
+    return feedback?.base === serverUrl() && feedback.id === currentPlugin()?.id ? feedback : null;
+  };
+
+  const savePluginProxy = async (id: string, checked: boolean) => {
+    if (proxySaving() || !proxy.current() || currentPlugin()?.id !== id) return;
+    const base = serverUrl();
+    proxySaving.set(id);
+    proxyResult.set(null);
+    try {
+      const write = await proxy.save((base) => setPluginProxy(base, id, checked));
+      if (write && !disposed && serverUrl() === base) {
+        proxyResult.set({ base, id, checked, saved: write.kind === "saved" });
+      }
+    } finally {
+      if (!disposed) proxySaving.set(null);
+    }
+  };
 
   const restartList = computed(() =>
     restartRequiredInstallations().map((i) =>
@@ -169,11 +196,10 @@ export function PluginsPage(props: {
     }
   };
 
-  const pluginBadgeStatus = (plugin: ReturnType<typeof currentPlugin>): StatusKind => {
-    if (!plugin) return "stopped";
+  const pluginBadgeStatus = (plugin: NonNullable<ReturnType<typeof currentPlugin>>): StatusKind => {
     if (plugin.state) return plugin.state.status;
     if (plugin.installation?.restartRequired) return "restart_required";
-    return "stopped";
+    return isLoading() ? "syncing" : "status_unavailable";
   };
 
   return (
@@ -191,7 +217,10 @@ export function PluginsPage(props: {
               icon="refresh-cw"
               label="Refresh"
               disabled={isLoading()}
-              onPress={() => void refreshAll()}
+              onPress={() => {
+                if (!proxySaving()) proxy.retry();
+                void refreshAll();
+              }}
             />
             <Button
               variant="default"
@@ -271,7 +300,7 @@ export function PluginsPage(props: {
                     >
                       <View class="flex-row items-center justify-between gap-2">
                         <Text
-                          numberOfLines={1}
+                          style={{ numberOfLines: 1 }}
                           class="text-sm font-medium text-foreground min-w-0 flex-1"
                         >
                           {plugin().name}
@@ -281,7 +310,7 @@ export function PluginsPage(props: {
                         </Text>
                       </View>
                       <Text
-                        numberOfLines={1}
+                        style={{ numberOfLines: 1 }}
                         class="font-mono text-xs text-muted-foreground"
                       >
                         {plugin().id}
@@ -357,7 +386,7 @@ export function PluginsPage(props: {
                       </View>
                       <View class="flex-row flex-wrap items-center gap-3">
                         <Text
-                          selectable
+                          style={{ userSelect: "text" }}
                           class="font-mono text-xs text-muted-foreground"
                         >
                           {plugin().id}
@@ -395,6 +424,53 @@ export function PluginsPage(props: {
                       />
                     </Alert>
                   </If>
+
+                  <SectionCard
+                    title="Relay proxy"
+                    description="Applies to all instances of this plugin. Changes take effect after restarting relayd."
+                  >
+                    <If
+                      when={proxy.current()}
+                      else={<ProxySettingsStatus error={proxy.loadError()} onRetry={proxy.retry} />}
+                    >
+                      {(settings) => (
+                        <View class="gap-2">
+                          <View class="flex-row items-center gap-3">
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <Text class="text-sm font-medium text-foreground">Use Relay proxy</Text>
+                              <Text class="text-xs text-muted-foreground">
+                                {settings().url
+                                  ? "Only traffic that honors proxy settings will use it."
+                                  : "No proxy address set. Add one in Settings."}
+                              </Text>
+                            </View>
+                            <Switch
+                              testID={`plugin-proxy-${plugin().id}`}
+                              accessibilityLabel="Use Relay proxy"
+                              checked={settings().plugins[plugin().id] === true}
+                              disabled={proxySaving() !== null}
+                              class="bg-muted-foreground checked:bg-primary hover:opacity-90 active:opacity-80 motion-reduce:transition-none"
+                              onCheckedChange={({ checked }) => void savePluginProxy(plugin().id, checked)}
+                            />
+                          </View>
+                          <If when={proxySaving() === plugin().id || currentProxyResult()}>
+                            <Text
+                              class="text-xs text-muted-foreground"
+                              accessibilityLiveRegion="polite"
+                            >
+                              {proxySaving() === plugin().id
+                                ? "Saving proxy preference…"
+                                : currentProxyResult()?.saved
+                                  ? "Proxy preference saved. Restart relayd to apply changes."
+                                  : (settings().plugins[plugin().id] === true) === currentProxyResult()?.checked
+                                    ? "Save not confirmed. relayd reports the requested proxy preference. Verify after restarting relayd."
+                                    : "relayd still reports the previous proxy preference. Try again."}
+                            </Text>
+                          </If>
+                        </View>
+                      )}
+                    </If>
+                  </SectionCard>
 
                   <SectionCard
                     title="Instances"

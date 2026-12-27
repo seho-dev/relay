@@ -1,4 +1,5 @@
 use crate::model::{PluginState, PluginStatus};
+use crate::proxy::ProxySettings;
 use anyhow::{anyhow, ensure, Context, Result};
 use relay_sdk::{
     ExecuteContext, ExecuteOutput, ExecuteRequest, ListenerHealth, ListenerHealthNotification,
@@ -200,7 +201,7 @@ mod call_tests {
     fn child_environment_is_allowlisted() {
         let mut command = tokio::process::Command::new("unused");
         command.env("RELAY_HOST_TOKEN", "must-not-leak");
-        runtime_environment(&mut command);
+        runtime_environment(&mut command, None);
         let env: Vec<_> = command.as_std().get_envs().collect();
         assert!(!env.iter().any(|(key, _)| *key == "RELAY_HOST_TOKEN"));
         assert!(env.iter().all(|(key, _)| [
@@ -219,9 +220,27 @@ mod call_tests {
         .iter()
         .any(|allowed| *key == *allowed)));
     }
+    #[test]
+    fn selected_child_environment_uses_only_the_relay_proxy() {
+        let url = "http://localhost:8080";
+        let mut command = tokio::process::Command::new("unused");
+        command.env("ALL_PROXY", "http://ignored");
+        runtime_environment(&mut command, Some(url));
+        let env: HashMap<_, _> = command.as_std().get_envs().collect();
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            assert_eq!(env[std::ffi::OsStr::new(key)].unwrap(), url);
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            assert_eq!(
+                env[std::ffi::OsStr::new(key)].unwrap(),
+                "localhost,127.0.0.1,::1"
+            );
+        }
+        assert!(!env.contains_key(std::ffi::OsStr::new("ALL_PROXY")));
+    }
 }
 
-fn runtime_environment(command: &mut tokio::process::Command) {
+fn runtime_environment(command: &mut tokio::process::Command, proxy_url: Option<&str>) {
     command.env_clear();
     for key in [
         "PATH",
@@ -238,6 +257,14 @@ fn runtime_environment(command: &mut tokio::process::Command) {
     ] {
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
+        }
+    }
+    if let Some(proxy_url) = proxy_url {
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            command.env(key, proxy_url);
+        }
+        for key in ["NO_PROXY", "no_proxy"] {
+            command.env(key, "localhost,127.0.0.1,::1");
         }
     }
 }
@@ -382,6 +409,7 @@ impl PluginClient {
         emitter: mpsc::Sender<TriggerEvent>,
         cached: Option<PluginManifest>,
         events: tokio::sync::broadcast::Sender<crate::model::Event>,
+        proxy_url: Option<&str>,
     ) -> Result<Self> {
         descriptor.validate()?;
         let command = if Path::new(&descriptor.command).is_absolute() {
@@ -390,7 +418,7 @@ impl PluginClient {
             directory.join(&descriptor.command)
         };
         let mut command = tokio::process::Command::new(command);
-        runtime_environment(&mut command);
+        runtime_environment(&mut command, proxy_url);
         command
             .args(&descriptor.args)
             .current_dir(directory)
@@ -758,6 +786,7 @@ pub(crate) async fn discover(
     cache: &Path,
     emitter: mpsc::Sender<TriggerEvent>,
     events: tokio::sync::broadcast::Sender<crate::model::Event>,
+    startup_proxy: &ProxySettings,
 ) -> Result<(
     HashMap<String, Arc<PluginClient>>,
     HashMap<String, PluginState>,
@@ -813,6 +842,7 @@ pub(crate) async fn discover(
                 emitter.clone(),
                 cached.clone(),
                 events.clone(),
+                startup_proxy.url_for(&descriptor.id),
             )
             .await
             {

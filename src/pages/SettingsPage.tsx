@@ -1,6 +1,8 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { DEFAULT_SERVER_URL } from "../api/http";
+import { batch, cleanup, Scroll, signal, Text, View } from "nsh";
+import { DEFAULT_SERVER_URL, RelayApiError } from "../api/http";
+import { setProxyAddress } from "../api/proxy";
 import type { AppearanceMode } from "../api/types";
+import { ProxySettingsStatus } from "../components/ProxySettingsStatus";
 import { appearance, setAppearance } from "../store/app";
 import {
   connectionError,
@@ -9,6 +11,7 @@ import {
   updateServerUrl,
   wsStatus,
 } from "../store/connection";
+import { createProxySettings } from "../store/proxy";
 import {
   Alert,
   AlertDescription,
@@ -32,6 +35,115 @@ const APPEARANCE_OPTIONS: {
   { value: "light", label: "Light", icon: "sun" },
   { value: "dark", label: "Dark", icon: "moon" },
 ];
+
+function RelayProxySettings() {
+  const proxy = createProxySettings();
+  const draft = signal<{ base: string; value: string } | null>(null);
+  const result = signal<({ base: string } & (
+    { kind: "invalid" } | { kind: "saved" } |
+    { kind: "unconfirmed"; requestedAddress: string | null; rejectedAddress: boolean }
+  )) | null>(null);
+  const saving = signal(false);
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+
+  const value = () => {
+    const edit = draft();
+    return edit?.base === serverUrl() ? edit.value : proxy.current()?.url ?? "";
+  };
+  const addressError = "Could not save proxy address: Enter an HTTP or HTTPS address with only a host and optional port.";
+  const currentFeedback = () => {
+    const write = result();
+    if (write?.base !== serverUrl()) return null;
+    if (write.kind === "saved") return { message: "Proxy saved. Restart relayd to apply changes." };
+    if (write.kind === "invalid") return { message: addressError, invalid: true };
+    if (proxy.current()?.url === write.requestedAddress) {
+      return { message: "Save not confirmed. relayd reports the requested proxy address. Verify after restarting relayd." };
+    }
+    if (write.rejectedAddress) return { message: addressError, invalid: true };
+    return { message: "Save not confirmed. Your edit is still a draft. Try again." };
+  };
+  const save = async (raw: string) => {
+    const address = raw.trim() || null;
+    const current = proxy.current();
+    if (saving() || !current || address === current.url) return;
+    const base = serverUrl();
+    if (address && !/^https?:\/\/[^/?#@\s\\]+\/?$/i.test(address)) {
+      result.set({ base, kind: "invalid" });
+      return;
+    }
+    saving.set(true);
+    result.set(null);
+    try {
+      const write = await proxy.save((base) => setProxyAddress(base, address));
+      if (!write || disposed || serverUrl() !== base) return;
+      batch(() => {
+        if (write.kind === "saved" || proxy.current()?.url === address) {
+          draft.set(null);
+        }
+        result.set(write.kind === "saved" ? { base, kind: "saved" } : {
+          base, kind: "unconfirmed", requestedAddress: address,
+          rejectedAddress: write.error instanceof RelayApiError && write.error.status === 400,
+        });
+      });
+    } finally {
+      if (!disposed) saving.set(false);
+    }
+  };
+
+  return (
+    <SectionCard
+      title="Relay proxy"
+      description="Set the proxy for plugins that opt in. Relay does not read macOS proxy settings."
+    >
+      <If
+        when={proxy.current()}
+        else={<ProxySettingsStatus error={proxy.loadError()} onRetry={proxy.retry} />}
+      >
+        <View class="gap-1.5">
+          <Text class="text-xs font-medium text-foreground">Proxy address</Text>
+          <Input
+            testID="proxy-address"
+            type="url"
+            value={value()}
+            placeholder="http://127.0.0.1:8080"
+            accessibilityLabel="Proxy address"
+            class="font-mono motion-reduce:transition-none"
+            invalid={Boolean(currentFeedback()?.invalid)}
+            readonly={saving()}
+            onChange={({ value }) => {
+              draft.set({ base: serverUrl(), value });
+              result.set(null);
+            }}
+            onSubmit={({ value }) => void save(value)}
+          />
+          <Text class="text-xs text-muted-foreground">
+            Enter an HTTP or HTTPS address, or leave blank to clear it.
+          </Text>
+          <If when={currentFeedback()?.invalid}>
+            <Text class="text-xs text-destructive" accessibilityLiveRegion="polite">
+              {currentFeedback()?.message}
+            </Text>
+          </If>
+        </View>
+        <View class="flex-row items-center gap-3">
+          <Button
+            testID="save-proxy"
+            variant="default"
+            size="sm"
+            label={saving() ? "Saving proxy…" : "Save proxy"}
+            disabled={saving() || (value().trim() || null) === proxy.current()?.url}
+            class="motion-reduce:transition-none active:bg-primary/80"
+            onPress={() => void save(value())}
+          />
+          <Text class="min-w-0 flex-1 text-xs text-muted-foreground" accessibilityLiveRegion="polite">
+            {(!currentFeedback()?.invalid && currentFeedback()?.message) || "Restart relayd after saving."}
+          </Text>
+        </View>
+      </If>
+    </SectionCard>
+  );
+}
 
 export function SettingsPage(props: {
   sidebarCollapsed: boolean;
@@ -138,6 +250,8 @@ export function SettingsPage(props: {
               />
             </View>
           </SectionCard>
+
+          <RelayProxySettings />
 
           <SectionCard title="Appearance" description="Choose how Relay looks.">
             <ToggleGroup
