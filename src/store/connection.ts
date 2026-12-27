@@ -5,7 +5,7 @@ import { DEFAULT_SERVER_URL, normalizeBaseUrl, RelayApiError } from "../api/http
 import { listInstances, listInstanceStates } from "../api/instances";
 import { listPluginInstallations, listPlugins, listPluginStates } from "../api/plugins";
 import { listRuns } from "../api/runs";
-import type { ConnectionStatus, RelayEvent, WsStatus } from "../api/types";
+import type { ConnectionStatus, PluginState, RelayEvent, WsStatus } from "../api/types";
 import { readSavedAppearance, restoreAppearance } from "./app";
 import {
   applyInstanceEvent,
@@ -33,7 +33,11 @@ const _loading = signal(false);
 const _hasLoaded = signal(false);
 const _refreshVersion = signal(0);
 let stopWs: (() => void) | null = null;
-let refreshRequest: AbortController | undefined;
+let refreshOnWsOpen = false;
+let refreshRequest: {
+  controller: AbortController;
+  pluginEvents?: Map<string, unknown>;
+} | undefined;
 let initialization: Promise<void> | undefined;
 let versionRetryTimer: number | undefined;
 
@@ -49,7 +53,11 @@ export const refreshVersion = () => _refreshVersion();
 function handleRelayEvent(event: RelayEvent) {
   switch (event.kind) {
     case "plugin":
-      if (typeof event.pluginId === "string" && event.pluginId) {
+      if (
+        typeof event.pluginId === "string" && event.pluginId &&
+        typeof (event.data as Partial<PluginState> | null)?.status === "string"
+      ) {
+        refreshRequest?.pluginEvents?.set(event.pluginId, event.data);
         applyPluginEvent(event.pluginId, event.data);
       }
       return;
@@ -86,9 +94,17 @@ function stopWebSocket() {
 }
 
 function startWebSocket(base: string) {
+  refreshOnWsOpen = false;
   stopWs = subscribeRelayEvents(base, {
     onEvent: handleRelayEvent,
-    onStatusChange: (status) => _wsStatus.set(status),
+    onStatusChange: (status) => batch(() => {
+      _wsStatus.set(status);
+      if (status === "disconnected") refreshOnWsOpen = true;
+      else if (status === "connected" && refreshOnWsOpen) {
+        refreshOnWsOpen = false;
+        void refreshAll();
+      }
+    }),
   });
 }
 
@@ -108,7 +124,7 @@ function isRetryableVersionError(error: unknown) {
 
 export function stopRealtime() {
   cancelVersionRetry();
-  refreshRequest?.abort();
+  refreshRequest?.controller.abort();
   refreshRequest = undefined;
   initialization = undefined;
   batch(() => {
@@ -120,8 +136,8 @@ export function stopRealtime() {
 
 function beginRequest() {
   cancelVersionRetry();
-  refreshRequest?.abort();
-  refreshRequest = new AbortController();
+  refreshRequest?.controller.abort();
+  refreshRequest = { controller: new AbortController() };
   return refreshRequest;
 }
 
@@ -141,7 +157,7 @@ export function initializeStore() {
   return initialization;
 }
 
-async function restoreSettings(request: AbortController) {
+async function restoreSettings(request: ReturnType<typeof beginRequest>) {
   if (request !== refreshRequest) return;
   try {
     const [savedUrl, savedAppearance] = await Promise.all([
@@ -190,7 +206,7 @@ export function refreshAll() {
 async function refreshConnection(retryingVersion: boolean) {
   if (initialization) return initialization;
   const request = beginRequest();
-  const { signal } = request;
+  const { signal } = request.controller;
   const base = _serverUrl();
   let checkingVersion = true;
   batch(() => {
@@ -214,6 +230,8 @@ async function refreshConnection(retryingVersion: boolean) {
     });
     if (incompatibility || request !== refreshRequest) return;
 
+    const pluginEvents = new Map<string, unknown>();
+    request.pluginEvents = pluginEvents;
     const [
       nextPlugins,
       nextPluginStates,
@@ -223,7 +241,13 @@ async function refreshConnection(retryingVersion: boolean) {
       nextRuns,
     ] = await Promise.all([
       listPlugins(base, signal),
-      listPluginStates(base, signal),
+      listPluginStates(base, signal).then((states) => {
+        // If the snapshot arrived before the first socket opened, resync on open.
+        if (request === refreshRequest && _wsStatus() === "connecting") {
+          refreshOnWsOpen = true;
+        }
+        return states;
+      }),
       listPluginInstallations(base, signal),
       listInstances(base, signal),
       listInstanceStates(base, signal),
@@ -233,6 +257,8 @@ async function refreshConnection(retryingVersion: boolean) {
     batch(() => {
       replacePlugins(nextPlugins);
       replacePluginStates(nextPluginStates);
+      // A snapshot must not roll back plugin events received while it was loading.
+      for (const [pluginId, data] of pluginEvents) applyPluginEvent(pluginId, data);
       replacePluginInstallations(nextInstallations);
       replaceInstances(nextInstances);
       replaceInstanceStates(nextInstanceStates);

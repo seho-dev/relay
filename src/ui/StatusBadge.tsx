@@ -18,6 +18,8 @@ export type StatusKind =
   | "degraded"
   | "pending_removal"
   | "restart_required"
+  | "syncing"
+  | "status_unavailable"
   | "pending";
 
 interface StatusMeta {
@@ -105,6 +107,20 @@ const STATUS_META: Record<StatusKind, StatusMeta> = {
     containerClass: "bg-warning-muted border-warning/30",
     textClass: "text-warning",
     iconColor: "warning",
+  },
+  syncing: {
+    label: "Syncing",
+    icon: "refresh",
+    containerClass: "bg-muted border-border",
+    textClass: "text-foreground",
+    iconColor: "muted-foreground",
+  },
+  status_unavailable: {
+    label: "Status unavailable",
+    icon: "help-circle",
+    containerClass: "bg-muted border-border",
+    textClass: "text-foreground",
+    iconColor: "muted-foreground",
   },
   stopped: {
     label: "Stopped",
