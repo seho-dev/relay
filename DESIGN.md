@@ -39,7 +39,7 @@ Shared outline and ghost buttons and dialog content supply `foreground` in Dark 
 - **Sidebar**: Fixed `w-56` (`224pt`), collapsible via toolbar icon or `⌘\`. Top `44pt` drag region clears macOS traffic lights using `titleBar().left`. Selected items use surface fill and stronger foreground—no leading accent bars.
 - **Top header band**: Shared `h-11` (`44pt`) band aligned across the sidebar and active workspace with a single bottom `border-b border-border` owner. Interactive items opt out of dragging (`desktop={{ windowDrag: false }}`).
 - **Master–detail workspaces**: Workflows (`w-72` list + `flex-1` editor), Runs (`w-80` virtualized list + `flex-1` inspector), Instances (`w-80` list + `flex-1` editor), Plugins (`w-80` list + `flex-1` detail). Single `border-r border-border` hairline between panes.
-- **Settings workspace**: The same page header as other destinations, with scrollable, full-width Connection and Appearance cards inset by `p-6`. The appearance control stays compact. Connection errors appear next to the URL controls instead of in the global banner while Settings is open.
+- **Settings workspace**: The same page header as other destinations, with scrollable, full-width Connection, Relay proxy, and Appearance cards inset by `p-6`. The appearance control stays compact. Connection and proxy errors stay next to their respective controls.
 - **Typography & spacing**: Platform UI font for prose and chrome, monospace (`font-mono`) for IDs, JSON payloads, template expressions, `when` conditions, and log lines. Comparable counts, timeouts, and step numbers use `tabular-nums`. Standard spacing steps (`gap-1`, `gap-2`, `gap-3`, `gap-4`, `gap-6`, `p-4`, `p-6`).
 - **Text selection**: `selectable` only on copyable content (`CodeBlock`, logs, error details, full run/plugin IDs); controls and navigation rows keep the default arrow cursor.
 
@@ -82,6 +82,9 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | URL focus and button hover / press | Shared `Input` and `Button` hover and focus; press deepens the button wash | Instant |
 | Appearance option hover, press and selection | Shared `ToggleGroup` focus and state styling; `transition-colors duration-180` on the options and the shared seam next to the selection | Instant |
 | Save / reconnect, status and inline errors | Immediate busy label, disabled controls, status text and inline errors; no artificial loading motion | Same |
+| Proxy address and save / retry controls | Shared `Input` focus and `Button` hover / press states; repaint using existing control transitions | Instant |
+| Proxy load, retry, save and error | Show inline loading or error in place of unavailable data; preserve a typed address on save failure; update the restart reminder when saving succeeds | Same; no artificial loading motion |
+| Proxy save response fails | Replace the editor with loading text while rereading; restore it from the response or show a retry without stale values | Same |
 
 ### `DashboardPage`
 | Change | Tool & Tokens | Reduced motion |
@@ -114,6 +117,8 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | Run row hover / select (virtualized `List`) | `transition-colors duration-120` row wash (no per-cell motion objects) | Instant |
 | Inspector tab switch (`Steps`/`Logs`/`Quick Actions`/`Context`) | `nsh-shadcn` Tabs selection transition (`fast`, 180ms) | Instant |
 | Expand / collapse step config & output | `LayoutAnimation` (`fast`, 180ms) + chevron orientation swap | Instant |
+| Confirm rerun of a failed or unknown step | Shared native `AlertDialog`; names the step and warns about repeated external actions for unknown outcomes | System behavior |
+| Submit a confirmed rerun | Compact outline `Button` hover and focus (`instant`, 120ms); busy label, availability and status update immediately; request errors use the shared toast | Instant |
 | Run becomes filtered; downstream steps become not run | Replace the text and icon in the existing status badge without moving the row; archiving leaves the downstream badges unchanged | Same |
 | Waiting approval card appear / resolve | `LayoutAnimation` (`base`, 240ms) | Instant |
 | Draft form ↔ Raw JSON toggle | `transition-colors duration-180` active segment | Instant |
@@ -135,5 +140,9 @@ Every transition honors reduced motion (`motion-reduce:` classes and `!reduceMot
 | --- | --- | --- |
 | Restart-required banner appear | `LayoutAnimation` (`base`, 240ms) | Instant |
 | Plugin row hover / select | `transition-colors duration-120` / `duration-180` | Instant |
+| Plugin runtime status becomes available or unavailable | Update the existing badge text and icon immediately; show `Syncing` only during refresh, without a spinner | Same |
 | Install plugin button / upload progress | `active:scale-[0.97]` (`fast`, 180ms), disabled + spinner during upload | Instant |
 | Uninstall button & `AlertDialog` | Native macOS `AlertDialog` presentation | System behavior |
+| Use Relay proxy switch | Shared `Switch` focus, track color and thumb glide; disable the switch while saving and move the thumb only when relayd confirms | Instant state change |
+| Proxy load, retry, missing address and save feedback | Replace inline status text immediately; shared `Button` hover / press on retry; no extra card motion | Instant |
+| Proxy preference save response fails | Hide the switch until the saved preference is reread; show an unconfirmed message if the value matches, or retry if the read fails | Same |

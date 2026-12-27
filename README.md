@@ -32,4 +32,4 @@ Third-party services may charge separately.
 
 - [`crates/relayd`](crates/relayd/README.md): the host kernel — running it and calling its API.
 - [`crates/relay-sdk`](crates/relay-sdk/README.md): the plugin contract — writing a plugin.
-- Maintained plugins: [ACP](plugins/relay-plugin-acp/README.md), [GitLab](plugins/relay-plugin-gitlab/README.md), [Mattermost](plugins/relay-plugin-mattermost/README.md), and [Demo](plugins/relay-plugin-demo/README.md).
+- Maintained plugins: [AI](plugins/relay-plugin-ai/README.md), [GitLab](plugins/relay-plugin-gitlab/README.md), [Mattermost](plugins/relay-plugin-mattermost/README.md), and [Demo](plugins/relay-plugin-demo/README.md).

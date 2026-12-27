@@ -12,7 +12,7 @@ Build a Relay plugin in Rust without depending on the host. Start with the [Demo
 
 | Method | Duty |
 | :--- | :--- |
-| `describe() -> PluginManifest` | The [manifest](docs/wire-protocol.md#manifest) returned by `handshake`: triggers and [form schemas](docs/wire-protocol.md#form-schemas) for instances, actions, and quick actions. |
+| `describe() -> PluginManifest` | The [manifest](../../.opencode/skills/plugin-protocol/references/wire-protocol.md#manifest) returned by `handshake`: triggers and [form schemas](../../.opencode/skills/plugin-protocol/references/wire-protocol.md#form-schemas) for instances, actions, and quick actions. |
 | `start_instance(instance_id, config, emitter)` | Bring one instance up. Keep its state here; the host never inspects it. |
 | `stop_instance(instance_id)` | Tear that instance down. |
 | `resolve_options(instance_id, source, form_state)` | Optional. Supply dynamic form choices. |
@@ -37,7 +37,7 @@ Fields: `id` (unique plugin ID), `protocolVersion` (currently `1`), `hostVersion
 
 Match `id`, `protocolVersion`, and `hostVersion` exactly in `PluginManifest`. Build your plugin, make sure `command` points to the executable, and [start or restart the host](../relayd/README.md). Check `GET /api/plugin-states` for `ready` and `GET /api/plugins` for the manifest.
 
-See the [wire protocol](docs/wire-protocol.md) and [runtime notes](docs/wire-runtime.md) for details.
+See the [wire protocol](../../.opencode/skills/plugin-protocol/references/wire-protocol.md), [runtime notes](../../.opencode/skills/plugin-protocol/references/wire-runtime.md), and [plugin authoring guidelines](../../.opencode/skills/plugins/SKILL.md) for details.
 
 ## Verify
 

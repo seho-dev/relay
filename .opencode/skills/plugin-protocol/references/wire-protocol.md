@@ -1,11 +1,11 @@
 # Wire Protocol v1
 
-Scope: the published contract between `relayd` and a plugin child process. The SDK-side runtime internals live in [wire-runtime.md](wire-runtime.md); the developer quickstart lives in the [SDK README](../README.md).
+Published contract between `relayd` and a plugin child process. SDK-side runtime internals live in [wire-runtime.md](wire-runtime.md); host-side discovery and supervision live in [process-lifecycle.md](process-lifecycle.md); the plugin quickstart lives in the [SDK README](../../../../crates/relay-sdk/README.md).
 
 ## Framing
 
 - UTF-8 JSON-RPC 2.0 objects, one newline-terminated JSON object per frame.
-- A complete frame, including its newline, is at most 1 MiB.
+- A complete frame, including its newline, is at most 1 MiB (`MAX_FRAME_BYTES`).
 - A truncated, malformed, oversized, or invalid-version frame received from the peer closes the connection. There is no resynchronization.
 - A frame built locally that exceeds the limit is rejected before it reaches a queue.
 - Stdout carries protocol frames only. Diagnostics go to stderr.
@@ -32,7 +32,7 @@ The `handshake` result is the plugin manifest:
 | `id` | Plugin id. It must equal the descriptor `id`. |
 | `protocolVersion` | Always `1` for this protocol version. |
 | `hostVersion` | `semver` range of hosts the plugin supports. It must equal the descriptor `hostVersion` string. |
-| `type` | Optional descriptive plugin-level classification: JSON string `"ai"` or `null`. Omission is accepted as `null` for legacy responses and offline cache; ACP advertises `"ai"`, other plugins are unclassified. Metadata only: not a `plugin.json` field or compatibility check; `GET /api/plugins` returns the same value with no behavior or UI change. |
+| `type` | Optional descriptive plugin-level classification: JSON string `"ai"` or `null`. Omission is accepted as `null` for legacy responses and offline cache; the AI plugin advertises `"ai"`. Metadata only: not a `plugin.json` field or compatibility check; `GET /api/plugins` returns the same value with no behavior or UI change. |
 | `name` | Display name. |
 | `configSchema` | JSON Schema of the instance configuration. A field marked `x-widget: secret` is encrypted by the host at rest. |
 | `triggers` | `{id, name, outputSchema?}` list; `outputSchema` describes the trigger payload. |
@@ -47,9 +47,23 @@ The `handshake` result is the plugin manifest:
 
 A plugin may declare only the keys it knows; undeclared keys are allowed. The host does not validate runtime trigger payloads or Action outputs against `outputSchema`, and it does not infer missing declarations. `actions[].schema` remains the input parameter schema validated when a step runs. Omitting `outputSchema` is valid for legacy manifests.
 
+### Composition and template semantics
+
+The host and UI consume `outputSchema` directly for workflow composition:
+
+| Consumer | Behavior Driven by `outputSchema` |
+| :--- | :--- |
+| `VariablePicker` (`src/api/variables.ts`) | Recursively traverses `properties` under `trigger` and `steps.<id>.output`, using `title` as the display label (falling back to the property key) and `description` as help text. |
+| Typed binding (`canBindVariable`) | Filters candidate variables for downstream typed parameters by `type` (`integer` is compatible with `number`; `unknown` matches any target). |
+| `ConditionEditor` (`src/api/conditions.ts`) | `integer` / `number` unlock `==`, `!=`, `>`, `>=`, `<`, `<=`; `string` unlocks `==`, `!=`, `contains`; `array` unlocks `==`, `!=`, `contains` typed by `items.type`; other types allow `==`, `!=`. |
+| Template resolution (`crates/relayd/src/template.rs`) | Evaluates expressions and conditions with MiniJinja `UndefinedBehavior::Strict`. A standalone `{{ expr }}` preserves native JSON types; interpolated strings render text. |
+
+- Keys declared in `outputSchema` must exist at runtime. Emit `null` or a documented empty sentinel rather than omitting a declared key, or strict template evaluation fails with `undefined template expression`.
+- Identifier keys matching `^[A-Za-z_][A-Za-z0-9_]*$` and excluding MiniJinja keywords (`and`, `or`, `not`, `in`, `is`, `if`, `else`, `true`, `false`, `none`, `True`, `False`, `None`) use dot access (for example `trigger.issueIid`). Other keys require quoted bracket access.
+
 ## Form schemas
 
-`GET /api/plugins` returns the manifest schemas. Use the same JSON Schema subset below for all three kinds of plugin form. It defines what a generic renderer needs to support, not the full JSON Schema vocabulary. Relay does not ship a GUI today.
+`GET /api/plugins` returns the manifest schemas. Use the same JSON Schema subset below for all three kinds of plugin form. It defines what a generic renderer needs to support, not the full JSON Schema vocabulary.
 
 | Schema | Values | Validated |
 | :--- | :--- | :--- |
@@ -65,7 +79,7 @@ Allow templates in workflow step parameters even when their string representatio
 
 - The root is `type: "object"` with `properties`; `required` lists the keys that must be present.
 - Prefer `additionalProperties: false` for fixed fields. If omitted, extra keys are allowed, as in Demo's configuration; they do not generate controls.
-- `title` is the field label. Without it, the renderer falls back to the property key. A renderer can show optional [`description`](#output-schemas) help text when present and display the field normally when absent.
+- `title` is the field label. Without it, the renderer falls back to the property key. A renderer can show optional [description](#output-schemas) help text when present and display the field normally when absent.
 - `default` can prefill a new form. The host does not inject it, and it does not satisfy `required` unless the value is submitted.
 - A `boolean` is a checkbox, an `integer` a number input, and a `string` a text input, or a select when it has `enum`.
 - The supported `x-widget` overrides are `text` for a text input, `secret` for a masked input, and `select` for a static `enum` or a dynamic `x-options-source`.
@@ -86,32 +100,40 @@ An `x-widget: select` field with `x-options-source` takes its choices from the p
 Mattermost uses the only supported `oneOf` pattern: each branch pins a discriminator property to a `const` and states its required and forbidden fields with `required` and `not`/`anyOf` of `required`.
 
 ```json
-{"oneOf":[
-  {"properties":{"authMode":{"const":"pat"}},"required":["token"],
-   "not":{"anyOf":[{"required":["loginId"]},{"required":["password"]}]}},
-  {"properties":{"authMode":{"const":"password"}},"required":["loginId","password"],
-   "not":{"required":["token"]}}
-]}
+{
+  "oneOf": [
+    {
+      "properties": { "authMode": { "const": "pat" } },
+      "required": ["token"],
+      "not": { "anyOf": [{ "required": ["loginId"] }, { "required": ["password"] }] }
+    },
+    {
+      "properties": { "authMode": { "const": "password" } },
+      "required": ["loginId", "password"],
+      "not": { "required": ["token"] }
+    }
+  ]
+}
 ```
 
 Declare fields in the parent `properties`. For the matching branch, keep common fields, apply its `required` entries in addition to the parent's, and hide and omit forbidden fields from the submission. Hiding alone is not enough: the host validates the submitted values against the whole schema.
 
 ### Secrets
 
-Declare `x-widget: secret` on the instance field itself, not only inside a conditional rule. The host encrypts marked instance fields at rest and returns them as `null` in the API. On edit, send `null` for an unchanged secret; send a new value to replace it. See [execution-state.md](../../relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
+Declare `x-widget: secret` on the instance field itself, not only inside a conditional rule. The host encrypts marked instance fields at rest and returns them as `null` in the API. On edit, send `null` for an unchanged secret; send a new value to replace it. See [execution-state.md](../../../../crates/relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
 
 Do not put credentials in action or quick-action parameters: they are persisted in the run document without this secret handling.
 
 ### Examples
 
-The maintained manifests cover the subset:
+| Plugin | Demonstrated Subset |
+| :--- | :--- |
+| [AI](../../../../plugins/relay-plugin-ai/src/lib.rs) | Instance tool `enum`, dynamic model selector driven by `workspaceDir` |
+| [Demo](../../../../plugins/relay-plugin-demo/src/lib.rs) | Open configuration object, `text`/`secret`/`select` widgets, `x-depends-on`, quick action |
+| [GitLab](../../../../plugins/relay-plugin-gitlab/src/manifest.rs) | `default` annotations, number ranges, secret field |
+| [Mattermost](../../../../plugins/relay-plugin-mattermost/src/manifest.rs) | `enum`, `format`, `pattern`, `oneOf` conditional |
 
-- [ACP](../../../plugins/relay-plugin-acp/src/lib.rs): an instance tool enum and a shared dynamic model selector driven by `workspaceDir`.
-- [Demo](../../../plugins/relay-plugin-demo/src/lib.rs): an open configuration object, the `text`, `secret`, and `select` widgets, `x-depends-on`, and a quick action.
-- [GitLab](../../../plugins/relay-plugin-gitlab/src/manifest.rs): `default` annotations, number ranges, and a secret field.
-- [Mattermost](../../../plugins/relay-plugin-mattermost/src/manifest.rs): `enum`, `format`, `pattern`, and the `oneOf` conditional.
-
-When adding a form keyword or changing its meaning, update this section and the focused verification in the same change. Extend the shared rules rather than branching on plugin IDs in the renderer.
+When adding a form keyword or changing its meaning, update this contract (`.opencode/skills/plugin-protocol/references/wire-protocol.md`) and focused verification in the same change. Extend the shared rules rather than branching on plugin IDs in the renderer.
 
 ## Host methods
 
@@ -172,8 +194,8 @@ Each plugin lives in its own immediate subdirectory of `RELAY_PLUGIN_DIR` and co
 | `args` | Optional. Extra arguments passed to the command. |
 
 - The child working directory is the descriptor directory.
-- The descriptor carries no deadline. The deadline of a call is a property of the instance, see [execution-state.md](../../relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
-- The child environment is cleared and repopulated from an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Host API tokens and arbitrary variables are not forwarded; plugin credentials belong in the instance configuration.
+- The descriptor carries no deadline. The deadline of a call is a property of the instance; see [execution-state.md](../../../../crates/relayd/src/docs/execution-state.md#configuration-storage-and-secrets).
+- The child environment is cleared and repopulated from an allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`. Host API tokens and arbitrary variables are not forwarded; plugin credentials belong in the instance configuration. Proxy environment variables are injected only when opted in via `<RELAY_DATA_DIR>/settings.json`; see [process-lifecycle.md](process-lifecycle.md#validation-order).
 - The handshake manifest must match the descriptor `id`, `protocolVersion`, and `hostVersion` string exactly.
 - Plugins run with the host user's privileges and are not sandboxed. Only point a descriptor at a trusted executable.
 
@@ -183,6 +205,4 @@ Each plugin lives in its own immediate subdirectory of `RELAY_PLUGIN_DIR` and co
 - The host bounds the outgoing, pending, and trigger queues at 128 and the execution log queues at 64. The SDK bounds its writer and trigger queues and its concurrent handlers at 128.
 - A queue overflow fails the affected call or terminates the offending process instead of allocating without bound. The host execution log queue is the exception: a full queue drops that log entry and reports it on stderr at most once per execution, a closed queue drops it silently, and the plugin keeps running.
 - A start or stop timeout, an unconfirmed stop, EOF, child exit, write failure, or protocol failure fails every pending call. Actions are never replayed.
-- The host never restarts a plugin process, and there is no URL installation, build, or update service. A future installer only has to create the descriptor directory format.
-
-Host-side discovery, launch, invalidation, and shutdown rules live in [process-lifecycle.md](../../relayd/src/docs/process-lifecycle.md).
+- The host never restarts a plugin process, and there is no URL installation, build, or update service. Packages use the descriptor directory format; see [process-lifecycle.md](process-lifecycle.md#package-installation-and-removal).

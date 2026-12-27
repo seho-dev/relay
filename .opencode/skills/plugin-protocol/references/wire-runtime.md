@@ -1,14 +1,14 @@
 # SDK Wire Runtime
 
-Scope: the plugin-side runtime inside `relay-sdk`. The published wire contract and the descriptor constraints live in [wire-protocol.md](wire-protocol.md); the developer quickstart lives in the [SDK README](../README.md). This document covers the implementation and where a change belongs.
+Plugin-side runtime inside `relay-sdk`. The published wire contract and descriptor constraints live in [wire-protocol.md](wire-protocol.md); the developer quickstart lives in the [SDK README](../../../../crates/relay-sdk/README.md).
 
 ## Module layout
 
-`src/lib.rs` holds the whole crate. Read it in this order:
+[`crates/relay-sdk/src/lib.rs`](../../../../crates/relay-sdk/src/lib.rs) holds the whole crate. Read it in this order:
 
 | Region | Contents |
 | :--- | :--- |
-| Constants | `PROTOCOL_VERSION`, `MAX_FRAME_BYTES` (1 MiB), `QUEUE_CAPACITY` (128) |
+| Constants | `PROTOCOL_VERSION`, `MAX_FRAME_BYTES` (1 MiB), `QUEUE_CAPACITY` (128), `DEFAULT_RPC_TIMEOUT_SECONDS` (120), `MAX_INSTANCE_TIMEOUT_SECONDS` (300) |
 | Wire types | `Message`, `RpcError`, `ExecuteRequest`, `ExecuteOutput`, `ContextArtifact` |
 | Codec | `read_message`, `write_message`, `encode_message` |
 | Runtime | `serve` |
@@ -16,7 +16,7 @@ Scope: the plugin-side runtime inside `relay-sdk`. The published wire contract a
 
 ## Frame rules
 
-These are the implementation rules behind the [framing contract](wire-protocol.md#framing).
+Implementation rules behind the [framing contract](wire-protocol.md#framing):
 
 - `read_message` accumulates chunks until the newline is found, rejects an oversized frame, and treats a truncated frame at EOF as an error.
 - Every decoded envelope is validated: `jsonrpc` must be `2.0`; a request carries `method` and `params` and no `result`/`error`; a response carries `id` and exactly one of `result`/`error`.
@@ -34,7 +34,7 @@ These are the implementation rules behind the [framing contract](wire-protocol.m
 
 ## Error codes
 
-The codes are part of the published contract and are listed in [wire-protocol.md](wire-protocol.md#error-codes). This runtime raises them here:
+Published codes are listed in [wire-protocol.md](wire-protocol.md#error-codes). This runtime raises them here:
 
 | Code | Raised by |
 | :--- | :--- |
@@ -44,7 +44,7 @@ The codes are part of the published contract and are listed in [wire-protocol.md
 | `-32602` | Parameter deserialization |
 | `-32000` | Any other handler error |
 
-`response_frame` replaces an oversized result with an error frame, so a response always fits the frame limit.
+`response_frame` replaces an oversized result with an error frame, so a response always fits the frame limit. For `execute`, an oversized response maps to `-32002` (uncertain outcome).
 
 ## Instance scoping
 
@@ -56,12 +56,14 @@ The codes are part of the published contract and are listed in [wire-protocol.md
 
 ## Change boundaries
 
+Every change below **must** also update [wire-protocol.md](wire-protocol.md) and this file in the same change:
+
 | Task | Where |
 | :--- | :--- |
 | New protocol method | `serve` match arm plus a wire type |
 | New error code | `serve` error mapping plus the code list in [wire-protocol.md](wire-protocol.md) |
 | New manifest field | `PluginManifest` and its serde attributes |
-| New bound | The constant block, and the matching host bound in `crates/relayd/src/process.rs` |
-| New notification | The forwarding task in `serve` plus `TriggerEmitter` |
+| New bound | Constant block in `crates/relay-sdk/src/lib.rs`, plus the matching host bound in [`crates/relayd/src/process.rs`](../../../../crates/relayd/src/process.rs) |
+| New notification | Forwarding task in `serve` plus `TriggerEmitter` |
 
-The host side of the protocol lives in `relayd` (`crates/relayd/src/process.rs`). It reuses this crate's message types and its framing codec, so both sides must agree on codes, field names, and bounds.
+The host side of the protocol lives in [`crates/relayd/src/process.rs`](../../../../crates/relayd/src/process.rs). It reuses this crate's message types and its framing codec, so both sides must agree on codes, field names, and bounds.

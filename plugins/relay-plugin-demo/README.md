@@ -37,7 +37,8 @@ With a custom Cargo target directory, change `command` to the absolute path of t
 ## Reference
 
 - [SDK quickstart](../../crates/relay-sdk/README.md): build and load a plugin.
-- [Wire protocol](../../crates/relay-sdk/docs/wire-protocol.md): the published contract.
+- [Wire protocol](../../.opencode/skills/plugin-protocol/references/wire-protocol.md): the published contract.
+- [Plugin authoring guidelines](../../.opencode/skills/plugins/SKILL.md): layout, schema, safety, and testing rules.
 - [Host API](../../crates/relayd/README.md): configuration, workflow, and run endpoints.
 
 ## Verification

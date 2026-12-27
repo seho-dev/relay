@@ -12,7 +12,7 @@ Three SQLite tables, each holding one JSON document per row:
 | :--- | :--- | :--- |
 | `plugin_instances` | instance id | plugin id, name, configuration, `enabled` intent |
 | `workflows` | workflow id | trigger, linear steps, per-step `executionMode` |
-| `runs` | run id | workflow snapshot, trigger payload, step and quick-action records, artifacts, logs, manual draft |
+| `runs` | run id | workflow snapshot, trigger payload, step and quick-action records, artifacts, logs, manual draft, `createdAt` (epoch ms); `GET /api/runs` returns runs newest-first |
 
 A run document is rewritten as a whole on every transition, and every accepted log entry rewrites it again. There is no per-step table, and no plugin process state is persisted.
 
@@ -42,8 +42,8 @@ Lifecycle and listener-health WebSocket events carry no `runId`. Only run events
 
 - A definitive negative result becomes `failed`: a handler error, a rejected parameter schema, a missing action, a disabled instance.
 - A transport failure, a timeout, or a plugin that reports an uncertain outcome becomes `unknown`.
-- The plugin signals an uncertain outcome with the `-32002` error code. The host maps it to `UnknownExecution` and never retries the action.
-- An action already queued to the child is never replayed, not even after a host restart.
+- The plugin signals an uncertain outcome with the `-32002` error code. The host maps it to `UnknownExecution` and never retries the action automatically.
+- An action already queued to the child is not replayed on host restart.
 
 ## Recovery on reopen
 
@@ -68,6 +68,12 @@ Nothing is re-dispatched, so reopening never resumes an in-flight action.
 - `draft` replaces the resolved configuration of the current manual step and changes nothing else.
 - `resume` accepts `step` or `all`. `all` sets `approve_all` for the rest of the run.
 - The workflow definition is never modified by a run. A draft affects that run only.
+
+## Rerun a failed or unknown step
+
+`POST /api/runs/:id/rerun` accepts `{"stepId":"…"}` and returns the updated run. Only the current step with a recorded `failed` or `unknown` result matching the run status can be rerun. For an `unknown` result include `"acknowledgeUnknown":true` and `"expectedExecutionId":"…"` matching that result. The previous action may already have taken effect; a new attempt can duplicate its effects. A run marked `unknown` without a matching step result and execution ID cannot be rerun through this endpoint.
+
+Rerun keeps the run ID, workflow snapshot, trigger, earlier step results, artifacts, logs, and quick-action history. It replaces the failure or unknown result and continues with the next step if it succeeds. Previously resolved parameters, including any manual draft, are reused. Manual steps require approval again, and a dispatched retry receives a new execution ID.
 
 ## Quick actions
 
@@ -99,5 +105,5 @@ Nothing is re-dispatched, so reopening never resumes an in-flight action.
 
 ## Operation admission
 
-- Instance save, delete, and toggle, and run start, resume, and quick action run inside `operations::Operations::run`. Admission happens before the work starts, so a caller that disconnects does not cancel an admitted operation.
+- Instance save, delete, and toggle, and run start, resume, rerun, and quick action run inside `operations::Operations::run`. Admission happens before the work starts, so a caller that disconnects does not cancel an admitted operation.
 - `close()` stops new admissions with a "kernel is shutting down" error. `drain()` waits for the admitted operations to finish.

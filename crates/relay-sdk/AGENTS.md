@@ -10,9 +10,6 @@ Plugin contract crate: the JSON-RPC 2.0 envelope, the shared data types, and the
 crates/relay-sdk/
 ├── src/
 │   └── lib.rs              # Wire types, frame codec, serve runtime, PluginHandler
-├── docs/
-│   ├── wire-protocol.md    # Published wire contract
-│   └── wire-runtime.md     # Runtime internals and change boundaries
 ├── README.md               # Developer onboarding for plugin authors
 ├── AGENTS.md               # This directory guide
 └── Cargo.toml              # Crate manifest
@@ -23,7 +20,8 @@ crates/relay-sdk/
 - **Stdout**: Protocol frames only; diagnostics go to stderr.
 - **Framing**: One newline-terminated JSON object per frame, at most `MAX_FRAME_BYTES` including the newline.
 - **Writing**: Route every outgoing frame through the single writer task; never write to stdout directly.
-- **Error codes**: Keep the list in [wire-protocol.md](docs/wire-protocol.md) and the `serve` mapping in sync.
+- **Error codes**: Keep the list in [wire-protocol.md](../../.opencode/skills/plugin-protocol/references/wire-protocol.md) and the `serve` mapping in sync.
+- **Protocol sync**: Whenever wire types, methods, notifications, bounds, manifest fields, or error codes change here, update [`plugin-protocol`](../../.opencode/skills/plugin-protocol/SKILL.md) in the same change.
 - **Uncertainty**: Return `UncertainExecution` only when the action outcome is genuinely unknown.
 - **Scope**: Trigger and health notifications must name the instance that produced them.
 
@@ -31,8 +29,10 @@ crates/relay-sdk/
 
 | Document | Scope |
 | :--- | :--- |
-| [wire-protocol.md](docs/wire-protocol.md) | Published wire contract: frames, methods, notifications, error codes, descriptor constraints |
-| [wire-runtime.md](docs/wire-runtime.md) | Runtime internals, bounds, and where to change the protocol |
+| [plugin-protocol](../../.opencode/skills/plugin-protocol/SKILL.md) | Authoritative living contract index and auto-sync matrix |
+| [wire-protocol.md](../../.opencode/skills/plugin-protocol/references/wire-protocol.md) | Published wire contract: frames, methods, notifications, error codes, descriptor constraints |
+| [wire-runtime.md](../../.opencode/skills/plugin-protocol/references/wire-runtime.md) | Runtime internals, bounds, and where to change the protocol |
+| [plugins](../../.opencode/skills/plugins/SKILL.md) | Standalone Relay plugin authoring guidelines |
 | [README.md](README.md) | Plugin onboarding: dependency, handler duties, descriptor |
 
 ## Sync
