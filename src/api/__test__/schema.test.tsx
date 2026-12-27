@@ -97,7 +97,7 @@ const demoConfigSchema: JsonSchema = {
   required: ["name", "token"],
 };
 
-const acpConfigSchema: JsonSchema = {
+const aiConfigSchema: JsonSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -111,7 +111,7 @@ const acpConfigSchema: JsonSchema = {
   required: ["tool", "path"],
 };
 
-const acpPromptActionSchema: JsonSchema = {
+const aiPromptActionSchema: JsonSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -236,23 +236,23 @@ test("handles Mattermost oneOf conditionals and strips forbidden keys", () => {
   });
 });
 
-test("requires executable path in ACP instance config and preserves its value", () => {
-  const config = { tool: "opencode", path: "/opt/tool bin/opencode" };
+test("requires executable path in AI instance config and preserves its value", () => {
+  const config = { tool: "claude-code", path: "/opt/tool bin/claude" };
   expect(
-    validateFormValues(acpConfigSchema, { tool: config.tool }).path,
+    validateFormValues(aiConfigSchema, { tool: config.tool }).path,
   ).toBeDefined();
-  expect(validateFormValues(acpConfigSchema, config)).toEqual({});
-  expect(buildSubmissionPayload(acpConfigSchema, config)).toEqual(config);
+  expect(validateFormValues(aiConfigSchema, config)).toEqual({});
+  expect(buildSubmissionPayload(aiConfigSchema, config)).toEqual(config);
 });
 
 test("omits empty optional fields and excludes secrets from x-depends-on", () => {
-  const acpValues = { prompt: "hello", workspaceDir: "" };
-  expect(validateFormValues(acpPromptActionSchema, acpValues)).toEqual({});
-  expect(buildSubmissionPayload(acpPromptActionSchema, acpValues)).toEqual({
+  const aiValues = { prompt: "hello", workspaceDir: "" };
+  expect(validateFormValues(aiPromptActionSchema, aiValues)).toEqual({});
+  expect(buildSubmissionPayload(aiPromptActionSchema, aiValues)).toEqual({
     prompt: "hello",
   });
   expect(
-    extractDependsOnState(acpPromptActionSchema, "model", {
+    extractDependsOnState(aiPromptActionSchema, "model", {
       prompt: "hello",
       workspaceDir: "/tmp/project",
     }),

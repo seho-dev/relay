@@ -247,19 +247,26 @@ function fixtures() {
   };
 }
 
-function acpFixtures() {
+function aiFixtures() {
   const data = fixtures();
   data.plugins.push({
-    id: "acp",
+    id: "ai",
     protocolVersion: 1,
     hostVersion: "^0.1",
     type: "ai",
-    name: "ACP",
-    configSchema: { type: "object", properties: {} },
+    name: "AI",
+    configSchema: {
+      type: "object",
+      properties: {
+        tool: { type: "string", title: "Tool", enum: ["claude-code", "codex", "opencode"] },
+        path: { type: "string", title: "Executable path", minLength: 1 },
+      },
+      required: ["tool", "path"],
+    },
     triggers: [],
     actions: [
       {
-        id: "acp.prompt",
+        id: "ai.prompt",
         name: "Prompt local model",
         schema: {
           type: "object",
@@ -292,16 +299,16 @@ function acpFixtures() {
     ],
     quickActions: [],
   });
-  data.pluginStates.push({ pluginId: "acp", status: "ready", lastError: null });
+  data.pluginStates.push({ pluginId: "ai", status: "ready", lastError: null });
   data.instances.push({
-    id: "inst-acp",
-    pluginId: "acp",
-    name: "ACP Local",
-    config: { tool: "opencode", path: "/usr/local/bin/opencode" },
+    id: "inst-ai",
+    pluginId: "ai",
+    name: "AI Local",
+    config: { tool: "claude-code", path: "/usr/local/bin/claude" },
     enabled: true,
   });
   data.instanceStates.push({
-    instanceId: "inst-acp",
+    instanceId: "inst-ai",
     status: "running",
     lastError: null,
   });
@@ -652,10 +659,10 @@ test("New Workflow while already on Workflows opens a blank editor", async () =>
   expect(app.value("label:Workflow name")).toBe("");
 });
 
-test("ACP prompt typing does not re-request dynamic model options until workspaceDir changes", async () => {
+test("AI prompt typing does not re-request dynamic model options until workspaceDir changes", async () => {
   const base = "http://127.0.0.1:3000";
-  const optionsUrl = `${base}/api/instances/inst-acp/options`;
-  const net = makeNetwork(acpFixtures());
+  const optionsUrl = `${base}/api/instances/inst-ai/options`;
+  const net = makeNetwork(aiFixtures());
   const app = await open("../App.tsx", {
     platform: "macos",
     width: 1280,
@@ -685,9 +692,9 @@ test("ACP prompt typing does not re-request dynamic model options until workspac
   await app.press("Add step");
   await app.waitFor("label:Step 1 ID");
   await app.press("label:Step 1 instance");
-  await app.press("ACP Local (ACP)");
+  await app.press("AI Local (AI)");
   await app.press("label:Step 1 action");
-  await app.press("Prompt local model (acp.prompt)");
+  await app.press("Prompt local model (ai.prompt)");
   await app.waitFor("label:Prompt");
   await app.waitUntil(() => optionRequests().length > 0);
   await app.waitFor("Select model");

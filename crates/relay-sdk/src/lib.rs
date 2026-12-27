@@ -541,10 +541,10 @@ mod wire_tests {
     fn plugin_manifest_type_is_optional_ai_only() {
         use serde_json::json;
         let mut payload = json!({
-            "id": "acp",
+            "id": "ai",
             "protocolVersion": 1,
             "hostVersion": "^0.1",
-            "name": "ACP",
+            "name": "AI",
             "configSchema": {},
             "triggers": [],
             "actions": [],
