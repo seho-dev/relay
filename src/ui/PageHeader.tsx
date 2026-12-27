@@ -41,14 +41,14 @@ export function PageHeader(props: {
         </If>
         <Text
           role="header"
-          numberOfLines={1}
+          style={{ numberOfLines: 1 }}
           class="text-sm font-semibold text-foreground"
         >
           {props.title}
         </Text>
         <If when={props.subtitle}>
           <Text
-            numberOfLines={1}
+            style={{ numberOfLines: 1 }}
             class="text-xs text-muted-foreground min-w-0"
           >
             {props.subtitle}

@@ -230,7 +230,7 @@ function RelayApp() {
           <Text class="text-base font-semibold text-foreground">
             Something went wrong
           </Text>
-          <Text selectable class="font-mono text-xs text-muted-foreground">
+          <Text style={{ userSelect: "text" }} class="font-mono text-xs text-muted-foreground">
             {error instanceof Error ? error.message : String(error)}
           </Text>
           <Button variant="default" size="sm" label="Reload UI" onPress={reset} />

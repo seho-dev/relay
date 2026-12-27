@@ -130,7 +130,7 @@ export function AppShell(props: { children: JSX.Element }) {
                         }
                       />
                       <Text
-                        numberOfLines={1}
+                        style={{ numberOfLines: 1 }}
                         class={`text-sm ${
                           selected()
                             ? "font-medium text-sidebar-accent-foreground"
@@ -172,13 +172,13 @@ export function AppShell(props: { children: JSX.Element }) {
                 <View class={`size-2 rounded-full shrink-0 ${dotClass()}`} />
                 <View class="min-w-0 flex-1">
                   <Text
-                    numberOfLines={1}
+                    style={{ numberOfLines: 1 }}
                     class="text-xs font-medium text-sidebar-foreground"
                   >
                     {connLabel()}
                   </Text>
                   <Text
-                    numberOfLines={1}
+                    style={{ numberOfLines: 1 }}
                     class="font-mono text-xs text-muted-foreground"
                   >
                     {displayHost(serverUrl())}
@@ -197,7 +197,7 @@ export function AppShell(props: { children: JSX.Element }) {
             <View class="flex-row items-center gap-2 min-w-0 flex-1">
               <Icon name="alert-circle" size={14} color="destructive" />
               <Text
-                numberOfLines={1}
+                style={{ numberOfLines: 1 }}
                 class="text-xs text-destructive min-w-0 flex-1"
               >
                 {`Cannot reach relayd at ${serverUrl()}${connectionError() ? ` — ${connectionError()}` : ""}`}

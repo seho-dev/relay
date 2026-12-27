@@ -453,13 +453,13 @@ export function InstancesPage(props: {
                       <View class="flex-row items-center justify-between gap-2">
                         <View class="min-w-0 flex-1">
                           <Text
-                            numberOfLines={1}
+                            style={{ numberOfLines: 1 }}
                             class="text-sm font-medium text-foreground"
                           >
                             {inst().name}
                           </Text>
                           <Text
-                            numberOfLines={1}
+                            style={{ numberOfLines: 1 }}
                             class="text-xs text-muted-foreground"
                           >
                             {pluginName()}
@@ -490,7 +490,7 @@ export function InstancesPage(props: {
                       </View>
                       <If when={state()?.lastError}>
                         <Text
-                          numberOfLines={1}
+                          style={{ numberOfLines: 1 }}
                           class="text-xs text-destructive"
                         >
                           {state()?.lastError}
@@ -535,7 +535,7 @@ export function InstancesPage(props: {
                 </Text>
                 <If when={!creatingInstance() && currentInstance()}>
                   <Text
-                    selectable
+                    style={{ userSelect: "text" }}
                     class="font-mono text-xs text-muted-foreground"
                   >
                     {currentInstance()?.id}

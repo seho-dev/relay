@@ -35,7 +35,7 @@ export function CodeBlock(props: {
       </View>
       <View class={props.compact ? "p-2.5" : "p-3"}>
         <Text
-          selectable
+          style={{ userSelect: "text" }}
           class="font-mono text-xs text-foreground"
         >
           {props.content}

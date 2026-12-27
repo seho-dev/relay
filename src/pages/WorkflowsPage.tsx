@@ -605,7 +605,7 @@ export function WorkflowsPage(props: {
                             }`}
                           />
                           <Text
-                            numberOfLines={1}
+                            style={{ numberOfLines: 1 }}
                             class="text-sm font-medium text-foreground min-w-0 flex-1"
                           >
                             {wf().name}
