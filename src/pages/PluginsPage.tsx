@@ -1,9 +1,8 @@
 import { batch, cleanup, computed, effect, Picker, Scroll, signal, Text, untracked, View } from "nsh";
 import { listPluginInstallations, uninstallPlugin, uploadPlugin } from "../api/plugins";
-import { setPluginProxy } from "../api/proxy";
 import { ProxySettingsStatus } from "../components/ProxySettingsStatus";
 import { navigateTo, startCreateInstance } from "../store/app";
-import { isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
+import { captureSession, isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
 import { instances } from "../store/instances";
 import {
   pluginInstallations,
@@ -12,7 +11,7 @@ import {
   replacePluginInstallations,
   restartRequiredInstallations,
 } from "../store/plugins";
-import { createProxySettings } from "../store/proxy";
+import { createDaemonSettings } from "../store/settings";
 import { pushToast } from "../store/toasts";
 import {
   Alert,
@@ -94,8 +93,15 @@ export function PluginsPage(props: {
     return pluginViews().find((p) => p.id === id) ?? null;
   });
 
-  const proxy = createProxySettings();
+  const daemon = createDaemonSettings();
+  const proxy = () => daemon.current()?.proxy;
   const proxySaving = signal<string | null>(null);
+  const proxyBusy = () => proxySaving() !== null || daemon.saving();
+  const proxyLoadError = () => daemon.unconfirmed()
+    ? "Could not confirm the proxy save. Retry to check the saved settings."
+    : daemon.unavailable()
+      ? "Could not load proxy settings. Check the relayd connection and try again."
+      : null;
   const proxyResult = signal<{ base: string; id: string; checked: boolean; saved: boolean } | null>(null);
   const currentProxyResult = () => {
     const feedback = proxyResult();
@@ -103,12 +109,12 @@ export function PluginsPage(props: {
   };
 
   const savePluginProxy = async (id: string, checked: boolean) => {
-    if (proxySaving() || !proxy.current() || currentPlugin()?.id !== id) return;
+    if (proxyBusy() || !proxy() || currentPlugin()?.id !== id) return;
     const base = serverUrl();
     proxySaving.set(id);
     proxyResult.set(null);
     try {
-      const write = await proxy.save((base) => setPluginProxy(base, id, checked));
+      const write = await daemon.save({ proxy: { plugins: { [id]: checked } } });
       if (write && !disposed && serverUrl() === base) {
         proxyResult.set({ base, id, checked, saved: write.kind === "saved" });
       }
@@ -126,7 +132,7 @@ export function PluginsPage(props: {
   const handleInstall = async () => {
     if (pickingOrUploading) return;
     pickingOrUploading = true;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const selection = selectedPluginId();
     uploadError.set(null);
     try {
@@ -137,7 +143,7 @@ export function PluginsPage(props: {
         ],
         maxSize: MAX_ARCHIVE_BYTES,
       });
-      if (disposed || serverUrl() !== base || picked.length === 0) return;
+      if (disposed || !isCurrent() || picked.length === 0) return;
       const entry = picked[0];
       if (entry.status === "tooLarge" || !entry.file) {
         uploadError.set("Plugin archive exceeds the 64 MiB upload limit.");
@@ -145,10 +151,11 @@ export function PluginsPage(props: {
       }
       uploading.set(true);
       const bytes = await entry.file.bytes();
-      if (disposed || serverUrl() !== base) return;
+      if (disposed || !isCurrent()) return;
       const installation = await uploadPlugin(base, bytes);
+      if (!isCurrent()) return;
       const next = await listPluginInstallations(base).catch(() => null);
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       batch(() => {
         const list = pluginInstallations();
         replacePluginInstallations(next ?? (list.some((item) => item.pluginId === installation.pluginId)
@@ -158,7 +165,7 @@ export function PluginsPage(props: {
       });
       pushToast("success", `Uploaded ${installation.pluginId}`, "Restart relayd to load this plugin.");
     } catch (error) {
-      if (!disposed && serverUrl() === base) {
+      if (!disposed && isCurrent()) {
         uploadError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -170,7 +177,7 @@ export function PluginsPage(props: {
   const handleUninstall = async () => {
     const plugin = currentPlugin();
     if (!plugin || uninstalling()) return;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const confirmed = await confirmAction({
       title: `Uninstall “${plugin.name}”?`,
       description:
@@ -178,17 +185,18 @@ export function PluginsPage(props: {
       confirmLabel: "Uninstall",
       destructive: true,
     });
-    if (!confirmed || disposed || uninstalling() || serverUrl() !== base || selectedPluginId() !== plugin.id) return;
+    if (!confirmed || disposed || uninstalling() || !isCurrent() || selectedPluginId() !== plugin.id) return;
     uninstalling.set(true);
     uploadError.set(null);
     try {
       const installation = await uninstallPlugin(base, plugin.id);
+      if (!isCurrent()) return;
       const next = await listPluginInstallations(base).catch(() => null);
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       replacePluginInstallations(next ?? pluginInstallations().map((item) => item.pluginId === plugin.id ? installation : item));
       pushToast("info", `Marked ${plugin.id} for removal`, "Restart relayd to remove this plugin.");
     } catch (error) {
-      if (!disposed && serverUrl() === base) {
+      if (!disposed && isCurrent()) {
         uploadError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -217,10 +225,7 @@ export function PluginsPage(props: {
               icon="refresh-cw"
               label="Refresh"
               disabled={isLoading()}
-              onPress={() => {
-                if (!proxySaving()) proxy.retry();
-                void refreshAll();
-              }}
+              onPress={() => void refreshAll()}
             />
             <Button
               variant="default"
@@ -430,8 +435,8 @@ export function PluginsPage(props: {
                     description="Applies to all instances of this plugin. Changes take effect after restarting relayd."
                   >
                     <If
-                      when={proxy.current()}
-                      else={<ProxySettingsStatus error={proxy.loadError()} onRetry={proxy.retry} />}
+                      when={proxy()}
+                      else={<ProxySettingsStatus error={proxyLoadError()} onRetry={daemon.retry} />}
                     >
                       {(settings) => (
                         <View class="gap-2">
@@ -448,7 +453,7 @@ export function PluginsPage(props: {
                               testID={`plugin-proxy-${plugin().id}`}
                               accessibilityLabel="Use Relay proxy"
                               checked={settings().plugins[plugin().id] === true}
-                              disabled={proxySaving() !== null}
+                              disabled={proxyBusy()}
                               class="bg-muted-foreground checked:bg-primary hover:opacity-90 active:opacity-80 motion-reduce:transition-none"
                               onCheckedChange={({ checked }) => void savePluginProxy(plugin().id, checked)}
                             />

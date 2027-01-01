@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(crate) const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TAR_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_TAR_BYTES: usize = 256 * 1024 * 1024;
 // tar buffers GNU/PAX metadata before yielding an entry; cap those reads separately.
 const MAX_TAR_METADATA_BYTES: usize = 4 * 1024 * 1024;
 
@@ -106,13 +106,44 @@ fn relative_path(mut base: PathBuf, path: &Path, allow_parent: bool) -> Result<P
     }
     for part in path.components() {
         match part {
-            Component::Normal(name) => base.push(name),
+            Component::Normal(name) => {
+                #[cfg(windows)]
+                if invalid_windows_component(name) {
+                    return Err(invalid(anyhow!("unsupported Windows path component")).into());
+                }
+                base.push(name);
+            }
             Component::CurDir => {}
             Component::ParentDir if allow_parent && base.pop() => {}
             _ => return Err(invalid(anyhow!("path must stay within the package")).into()),
         }
     }
     Ok(base)
+}
+
+#[cfg(windows)]
+fn invalid_windows_component(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    name.ends_with(['.', ' '])
+        || name
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || b"<>:\"/\\|?*".contains(&byte))
+        || matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| {
+                ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].contains(&suffix)
+            })
 }
 
 fn copy_file(entry: &mut tar::Entry<'_, impl Read>, mut file: &File) -> Result<()> {
@@ -145,6 +176,55 @@ fn extract_tar(
     files: &Path,
     limit: usize,
 ) -> Result<(PluginDescriptor, PathBuf)> {
+    let mut descriptor = None;
+    extract_files(reader, files, limit, true, |path| {
+        if path.file_name().is_some_and(|name| name == "plugin.json")
+            && descriptor.replace(path).is_some()
+        {
+            return Err(invalid(anyhow!("multiple plugin.json files")).into());
+        }
+        Ok(())
+    })?;
+    let descriptor = descriptor.ok_or_else(|| invalid(anyhow!("missing plugin.json")))?;
+    let file = File::open(files.join(&descriptor)).context("open extracted plugin.json")?;
+    let descriptor_dir = descriptor.parent().unwrap().to_owned();
+    let descriptor: PluginDescriptor =
+        serde_json::from_reader(BufReader::new(file)).map_err(|error| -> anyhow::Error {
+            if error.is_io() {
+                error.into()
+            } else {
+                invalid(error).into()
+            }
+        })?;
+    descriptor.validate().map_err(invalid)?;
+    let command = Path::new(&descriptor.command);
+    relative_path(descriptor_dir.clone(), command, true)?;
+    // Check the original spelling too: nonexistent directories before `..` fail at launch.
+    let metadata =
+        fs::symlink_metadata(files.join(&descriptor_dir).join(command)).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                invalid(error).into()
+            } else {
+                entry_path_error(error)
+            }
+        })?;
+    #[cfg(unix)]
+    let executable = metadata.permissions().mode() & 0o100 != 0;
+    #[cfg(not(unix))]
+    let executable = false;
+    if !metadata.is_file() || !executable {
+        return Err(invalid(anyhow!("command must be an executable regular file")).into());
+    }
+    Ok((descriptor, descriptor_dir))
+}
+
+pub(crate) fn extract_files(
+    reader: impl Read,
+    files: &Path,
+    limit: usize,
+    #[cfg_attr(not(unix), allow(unused_variables))] keep_execute: bool,
+    mut on_file: impl FnMut(PathBuf) -> Result<()>,
+) -> Result<()> {
     let metadata_remaining = Cell::new(None);
     let mut archive = tar::Archive::new(TarReader {
         reader,
@@ -152,7 +232,6 @@ fn extract_tar(
         metadata_remaining: &metadata_remaining,
     });
     let mut entries = archive.entries().map_err(archive_error)?;
-    let mut descriptor = None;
     loop {
         metadata_remaining.set(Some(MAX_TAR_METADATA_BYTES));
         let Some(entry) = entries.next() else { break };
@@ -199,12 +278,10 @@ fn extract_tar(
             .map_err(entry_path_error)?;
         copy_file(&mut entry, &output)?;
         #[cfg(unix)]
-        output.set_permissions(fs::Permissions::from_mode(0o600 | (mode & 0o100)))?;
-        if path.file_name().is_some_and(|name| name == "plugin.json")
-            && descriptor.replace(path).is_some()
-        {
-            return Err(invalid(anyhow!("multiple plugin.json files")).into());
-        }
+        output.set_permissions(fs::Permissions::from_mode(
+            0o600 | if keep_execute { mode & 0o100 } else { 0 },
+        ))?;
+        on_file(path)?;
     }
 
     // tar stops at the first zero header; count padding and check gzip through EOF.
@@ -223,37 +300,25 @@ fn extract_tar(
         return Err(invalid(anyhow!("nonzero data after end of tar")).into());
     }
 
-    let descriptor = descriptor.ok_or_else(|| invalid(anyhow!("missing plugin.json")))?;
-    let file = File::open(files.join(&descriptor)).context("open extracted plugin.json")?;
-    let descriptor_dir = descriptor.parent().unwrap().to_owned();
-    let descriptor: PluginDescriptor =
-        serde_json::from_reader(BufReader::new(file)).map_err(|error| -> anyhow::Error {
-            if error.is_io() {
-                error.into()
-            } else {
-                invalid(error).into()
-            }
-        })?;
-    descriptor.validate().map_err(invalid)?;
-    let command = Path::new(&descriptor.command);
-    relative_path(descriptor_dir.clone(), command, true)?;
-    // Check the original spelling too: nonexistent directories before `..` fail at launch.
-    let metadata =
-        fs::symlink_metadata(files.join(&descriptor_dir).join(command)).map_err(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                invalid(error).into()
-            } else {
-                entry_path_error(error)
-            }
-        })?;
-    #[cfg(unix)]
-    let executable = metadata.permissions().mode() & 0o100 != 0;
-    #[cfg(not(unix))]
-    let executable = false;
-    if !metadata.is_file() || !executable {
-        return Err(invalid(anyhow!("command must be an executable regular file")).into());
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rejects_windows_drive_stream_parent_and_device_names() {
+    for path in [
+        "x/C:escape",
+        "x/index.html:stream",
+        "x/.. /escape",
+        "x/CoN .html",
+        "x/COM¹",
+    ] {
+        assert!(
+            relative_path(PathBuf::new(), Path::new(path), false).is_err(),
+            "{path}"
+        );
     }
-    Ok((descriptor, descriptor_dir))
+    assert!(relative_path(PathBuf::new(), Path::new("x/index.html"), false).is_ok());
 }
 
 #[cfg(all(test, unix))]

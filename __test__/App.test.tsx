@@ -1,5 +1,7 @@
 import { expect, open, test, type AccessibilityNode, type StubRequest } from "nsh/test";
+import appConfig from "../relay.config.json";
 import type {
+  DaemonSettings,
   Instance,
   InstanceState,
   PluginInstallation,
@@ -9,7 +11,7 @@ import type {
   Workflow,
 } from "../src/api/types";
 
-const VERSION_URL = "http://127.0.0.1:3000/api/version?requirement=%3E%3D0.1.0";
+const VERSION_URL = `http://127.0.0.1:3000/api/version?requirement=${encodeURIComponent(appConfig.relaydVersion)}`;
 
 function fixtures() {
   const plugins: PluginManifest[] = [
@@ -328,10 +330,31 @@ function makeNetwork(data: ReturnType<typeof fixtures>) {
     });
   };
   const base = "http://127.0.0.1:3000";
+  const settings: DaemonSettings = {
+    proxy: { url: null, plugins: {}, urlManagedByEnv: false },
+    network: {
+      allowLan: false,
+      port: 3000,
+      effectiveListen: "127.0.0.1:3000",
+      managedByEnv: false,
+      requiresAuth: false,
+    },
+    auth: { hasPassword: false, authRequired: false, managedByEnv: false },
+    web: {
+      enabled: false,
+      effectiveEnabled: false,
+      dirReady: true,
+      managedByEnv: false,
+    },
+  };
   return {
     captured,
     routes: {
       [VERSION_URL]: () => ({ body: { version: "0.1.0", compatible: true } }),
+      [`GET ${base}/api/config`]: () => ({ body: settings }),
+      [`GET ${base}/api/auth/status`]: () => ({
+        body: { authRequired: false, authenticated: true },
+      }),
       [`GET ${base}/api/plugins`]: () => ({ body: data.plugins }),
       [`GET ${base}/api/plugin-states`]: () => ({ body: data.pluginStates }),
       [`GET ${base}/api/plugin-installations`]: () => ({ body: data.installations }),
@@ -731,7 +754,8 @@ test("Settings is a sidebar page with appearance and connection controls", async
   await app.press("label:Settings");
   await app.waitFor("Appearance");
   await app.waitFor("Dashboard — TODO", { state: "gone" });
-  expect(app.shows("label:Relay daemon URL")).toBe(true);
+  expect(app.shows("id:network-port")).toBe(true);
+  expect(app.shows("label:Sign out")).toBe(false);
   expect(app.shows("Open gallery")).toBe(false);
 
   await app.press("label:Light appearance");
@@ -766,9 +790,10 @@ test("Settings shortcut and connection footer open the same Settings page", asyn
   await app.waitFor("Triage Pipeline", { state: "gone" });
 });
 
-test("Settings saves connection and recovers when leaving during reconnect", async () => {
+test("Settings offline reconnect recovers without leaving the port recovery pending", async () => {
   const net = makeNetwork(fixtures());
   let slow = false;
+  let offline = true;
   const base = "http://127.0.0.1:3000";
   const pluginsRoute = net.routes[`GET ${base}/api/plugins`];
   const app = await open("../App.tsx", {
@@ -778,6 +803,10 @@ test("Settings saves connection and recovers when leaving during reconnect", asy
     clock: {},
     network: {
       ...net.routes,
+      [VERSION_URL]: () =>
+        offline
+          ? { status: 500, body: "offline" }
+          : { body: { version: "0.1.0", compatible: true } },
       [`GET ${base}/api/plugins`]: () => ({
         ...pluginsRoute(),
         delay: slow ? 3000 : 0,
@@ -787,10 +816,11 @@ test("Settings saves connection and recovers when leaving during reconnect", asy
 
   await app.waitFor("Dashboard — TODO");
   await app.press("label:Settings");
-  await app.waitFor("Save and reconnect");
+  await app.waitFor("id:reconnect-port");
 
   slow = true;
-  await app.press("Save and reconnect");
+  offline = false;
+  await app.press("id:reconnect");
   // Manual clock keeps the 3000 ms refresh pending while SettingsPage unmounts.
   await app.press("label:Workflows");
   await app.waitFor("Triage Pipeline");
@@ -800,8 +830,8 @@ test("Settings saves connection and recovers when leaving during reconnect", asy
   expect(app.shows("Something went wrong")).toBe(false);
 
   await app.press("label:Settings");
-  await app.waitFor("Save and reconnect");
-  expect(app.value("label:Relay daemon URL")).toBe(base);
+  await app.waitFor("id:network-port");
+  expect(app.value("id:network-port")).toBe("3000");
 });
 
 test("incompatible relayd replaces the shell with an upgrade screen", async () => {
@@ -816,10 +846,10 @@ test("incompatible relayd replaces the shell with an upgrade screen", async () =
     },
   });
 
-  await app.waitFor("Upgrade relayd");
+  await app.waitFor("Incompatible relayd version");
   expect(app.shows("Retry")).toBe(true);
   expect(app.texts()).toContain("0.0.9");
-  expect(app.texts()).toContain(">=0.1.0");
+  expect(app.texts()).toContain(appConfig.relaydVersion);
   await app.waitFor("Dashboard — TODO", { state: "gone" });
 });
 
@@ -838,11 +868,11 @@ test("Retry on the upgrade screen rechecks compatibility and restores the shell"
     },
   });
 
-  await app.waitFor("Upgrade relayd");
+  await app.waitFor("Incompatible relayd version");
   compatible = true;
   await app.press("Retry");
   await app.waitFor("Dashboard — TODO");
-  await app.waitFor("Upgrade relayd", { state: "gone" });
+  await app.waitFor("Incompatible relayd version", { state: "gone" });
 });
 
 const EXISTING_ERROR = "text:/Cannot reach relayd|Something went wrong/";
@@ -859,7 +889,7 @@ test("legacy relayd 404 with a working plugins API shows the upgrade screen", as
     },
   });
 
-  await app.waitFor("Upgrade relayd");
+  await app.waitFor("Incompatible relayd version");
   expect(app.shows(EXISTING_ERROR)).toBe(false);
 });
 
@@ -878,7 +908,7 @@ test("indeterminate version failure falls back to the existing connection error"
   });
 
   await app.waitFor(EXISTING_ERROR);
-  expect(app.shows("Upgrade relayd")).toBe(false);
+  expect(app.shows("Incompatible relayd version")).toBe(false);
 });
 
 test("recovers automatically when relayd starts after a failed version check", async () => {
@@ -901,7 +931,7 @@ test("recovers automatically when relayd starts after a failed version check", a
 
   await app.waitFor(offline);
   expect(app.shows("Retry")).toBe(true);
-  expect(app.shows("Upgrade relayd")).toBe(false);
+  expect(app.shows("Incompatible relayd version")).toBe(false);
   available = true;
   await app.clock?.runFor(2000);
   await app.waitFor("text:/^Connected$/");

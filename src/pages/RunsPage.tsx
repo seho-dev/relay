@@ -8,7 +8,7 @@ import {
 import type { ActionDef, QuickActionDef, Run } from "../api/types";
 import { SchemaForm } from "../components/SchemaForm";
 import { route } from "../store/app";
-import { hasLoaded, isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
+import { captureSession, hasLoaded, isLoading, refreshAll, refreshVersion, serverUrl } from "../store/connection";
 import { instanceMap, instances, instanceStateMap } from "../store/instances";
 import { pluginMap } from "../store/plugins";
 import { runs, upsertRun } from "../store/runs";
@@ -38,7 +38,10 @@ import {
 
 const selectedRunId = signal<string | null>(null);
 // Keep the lock if the user leaves Runs while the dialog or request is pending.
-const pendingRunActions = signal(new Map<string, "archive" | "confirm-rerun" | "rerun">());
+const pendingRunActions = signal(new Map<string, {
+  kind: "archive" | "confirm-rerun" | "rerun";
+  isCurrent: () => boolean;
+}>());
 
 function canRerunStep(run: Run, index: number, stepId: string): boolean {
   const result = run.steps[index];
@@ -175,17 +178,17 @@ function ApprovalCard(props: { run: Run }) {
     if (!step || busy()) return;
     const parsed = resolvedPayload();
     if (!parsed.ok) return;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const id = props.run.id;
     busy.set(true);
     actionError.set(null);
     try {
       const updated = await saveRunDraft(base, id, step.id, parsed.value);
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       upsertRun(updated);
       pushToast("success", "Draft saved");
     } catch (error) {
-      if (!disposed && serverUrl() === base && props.run.id === id && currentStep()?.id === step.id) {
+      if (!disposed && isCurrent() && props.run.id === id && currentStep()?.id === step.id) {
         actionError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -196,17 +199,17 @@ function ApprovalCard(props: { run: Run }) {
   const handleResume = async (resumeMode: "step" | "all") => {
     const step = currentStep();
     if (!step || busy()) return;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const id = props.run.id;
     busy.set(true);
     actionError.set(null);
     try {
       const updated = await resumeRun(base, id, step.id, resumeMode);
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       upsertRun(updated);
       pushToast("info", resumeMode === "all" ? "Approved remaining steps" : "Step approved");
     } catch (error) {
-      if (!disposed && serverUrl() === base && props.run.id === id && currentStep()?.id === step.id) {
+      if (!disposed && isCurrent() && props.run.id === id && currentStep()?.id === step.id) {
         actionError.set(error instanceof Error ? error.message : String(error));
       }
     } finally {
@@ -391,11 +394,11 @@ function QuickActionsPanel(props: { run: Run }) {
     const params = buildSubmissionPayload(item.action.schema, qaValues(), {
       allowTemplates: false,
     });
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const id = props.run.id;
     const version = choiceVersion;
     const isCurrent = () =>
-      !disposed && serverUrl() === base && props.run.id === id &&
+      !disposed && isCurrentSession() && props.run.id === id &&
       selectedKey() === item.key && choiceVersion === version;
     qaBusy.set(true);
     qaError.set(null);
@@ -407,7 +410,7 @@ function QuickActionsPanel(props: { run: Run }) {
         item.instanceId,
         params,
       );
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       upsertRun(updated);
       pushToast("success", "Quick action finished", item.action.id);
       if (isCurrent()) selectedKey.set(null);
@@ -569,12 +572,12 @@ export function RunsPage(props: {
     runRequest?.abort();
     const controller = new AbortController();
     runRequest = controller;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const previous = runs().find((run) => run.id === id);
     selectedRunId.set(id);
     try {
       const fresh = await getRun(base, id, controller.signal);
-      if (!controller.signal.aborted && serverUrl() === base && selectedRunId() === id &&
+      if (!controller.signal.aborted && isCurrent() && selectedRunId() === id &&
           runs().find((run) => run.id === id) === previous) {
         upsertRun(fresh);
       }
@@ -636,7 +639,10 @@ export function RunsPage(props: {
     if (!id) return null;
     return runs().find((r) => r.id === id) ?? null;
   });
-  const pendingAction = () => pendingRunActions().get(JSON.stringify([serverUrl(), selectedRunId()]));
+  const pendingAction = () => {
+    const pending = pendingRunActions().get(JSON.stringify([serverUrl(), selectedRunId()]));
+    return pending?.isCurrent() ? pending.kind : undefined;
+  };
   const canArchive = (run: Run) => run.status !== "running" && run.status !== "archived";
 
   const toggleStepExpand = (stepId: string) => {
@@ -648,9 +654,9 @@ export function RunsPage(props: {
     const run = currentRun();
     if (disposed || !hasLoaded() || !run || pendingAction()) return;
     if (rerun ? !canRerunStep(run, rerun.index, rerun.stepId) : !canArchive(run)) return;
-    const base = serverUrl();
+    const { base, isCurrent } = captureSession();
     const key = JSON.stringify([base, run.id]);
-    pendingRunActions.update((actions) => new Map(actions).set(key, rerun ? "confirm-rerun" : "archive"));
+    pendingRunActions.update((actions) => new Map(actions).set(key, { kind: rerun ? "confirm-rerun" : "archive", isCurrent }));
     try {
       const acknowledgeUnknown = run.status === "unknown";
       const executionId = rerun ? run.steps[rerun.index]?.executionId : undefined;
@@ -664,20 +670,20 @@ export function RunsPage(props: {
           confirmLabel: "Rerun step",
           destructive: acknowledgeUnknown,
         });
-        if (!confirmed || disposed || route().page !== "runs" || !hasLoaded() || serverUrl() !== base) return;
+        if (!confirmed || disposed || route().page !== "runs" || !hasLoaded() || !isCurrent()) return;
         const latest = currentRun();
         if (latest?.id !== run.id || latest.status !== run.status || !canRerunStep(latest, index, stepId) ||
           latest.steps[index]?.executionId !== executionId) return;
-        pendingRunActions.update((actions) => new Map(actions).set(key, "rerun"));
+        pendingRunActions.update((actions) => new Map(actions).set(key, { kind: "rerun", isCurrent }));
       }
       const updated = rerun
         ? await rerunRun(base, run.id, rerun.stepId, acknowledgeUnknown ? executionId ?? undefined : undefined)
         : await archiveRun(base, run.id);
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       upsertRun(updated);
       if (!rerun) pushToast("info", "Run archived");
     } catch (error) {
-      if (serverUrl() !== base) return;
+      if (!isCurrent()) return;
       if (rerun && (route().page !== "runs" || selectedRunId() !== run.id)) return;
       pushToast(
         "error",
@@ -686,6 +692,7 @@ export function RunsPage(props: {
       );
     } finally {
       pendingRunActions.update((actions) => {
+        if (actions.get(key)?.isCurrent !== isCurrent) return actions;
         const next = new Map(actions);
         next.delete(key);
         return next;

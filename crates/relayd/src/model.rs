@@ -13,7 +13,7 @@ status!(InstanceStatus {Running=>"running",Stopped=>"stopped",Failed=>"failed"})
 status!(RunStatus {Running=>"running",WaitingApproval=>"waiting_approval",Completed=>"completed",Filtered=>"filtered",Failed=>"failed",Unknown=>"unknown",Archived=>"archived"});
 status!(StepStatus {Running=>"running",Completed=>"completed",Skipped=>"skipped",Failed=>"failed",Unknown=>"unknown"});
 status!(QuickActionStatus {Running=>"running",Completed=>"completed",Failed=>"failed",Unknown=>"unknown"});
-status!(EventKind {State=>"state",Log=>"log",Plugin=>"plugin",Instance=>"instance",ListenerHealth=>"listener_health"});
+status!(EventKind {State=>"state",Log=>"log",Plugin=>"plugin",Instance=>"instance",ListenerHealth=>"listener_health",Resync=>"resync"});
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

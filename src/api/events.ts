@@ -1,4 +1,4 @@
-import { normalizeBaseUrl } from "./http";
+import { normalizeBaseUrl, RelayApiError } from "./http";
 import type { RelayEvent, WsStatus } from "./types";
 
 export function wsUrlFromBase(baseUrl: string): string {
@@ -14,6 +14,8 @@ const BACKOFF_STEPS_MS = [1000, 2000, 5000];
 export interface EventStreamHandlers {
   onEvent: (event: RelayEvent) => void;
   onStatusChange: (status: WsStatus) => void;
+  onUnauthorized?: (source: "http" | "socket") => void;
+  prepareConnect?: (reconnecting: boolean) => Promise<string | null>;
 }
 
 export function subscribeRelayEvents(
@@ -24,10 +26,11 @@ export function subscribeRelayEvents(
   let socket: WebSocket | null = null;
   let retryTimer: number | undefined;
   let attempt = 0;
+  let connectSeq = 0;
 
-  let wsUrl: string;
+  let wsBaseUrl: string;
   try {
-    wsUrl = wsUrlFromBase(baseUrl);
+    wsBaseUrl = wsUrlFromBase(baseUrl);
   } catch {
     handlers.onStatusChange("disconnected");
     return () => {};
@@ -46,15 +49,43 @@ export function subscribeRelayEvents(
     const delay =
       BACKOFF_STEPS_MS[Math.min(attempt, BACKOFF_STEPS_MS.length - 1)];
     attempt += 1;
-    retryTimer = setTimeout(() => {
+    const timer = setTimeout(() => {
+      if (retryTimer !== timer) return;
       retryTimer = undefined;
-      connect();
+      void connect();
     }, delay);
+    retryTimer = timer;
   };
 
-  const connect = () => {
+  const connect = async () => {
     if (closed) return;
+    const seq = ++connectSeq;
     handlers.onStatusChange("connecting");
+    if (closed || seq !== connectSeq) return;
+
+    let wsUrl = wsBaseUrl;
+    if (handlers.prepareConnect) {
+      try {
+        const ticket = await handlers.prepareConnect(attempt > 0);
+        if (closed || seq !== connectSeq) return;
+        if (ticket) {
+          wsUrl = `${wsBaseUrl}?ticket=${encodeURIComponent(ticket)}`;
+        }
+      } catch (error) {
+        if (closed || seq !== connectSeq) return;
+        if (error instanceof RelayApiError && error.status === 401) {
+          closed = true;
+          handlers.onStatusChange("disconnected");
+          handlers.onUnauthorized?.("http");
+          return;
+        }
+        handlers.onStatusChange("disconnected");
+        scheduleReconnect();
+        return;
+      }
+    }
+
+    if (closed || seq !== connectSeq) return;
     let ws: WebSocket;
     try {
       ws = new WebSocket(wsUrl);
@@ -89,18 +120,26 @@ export function subscribeRelayEvents(
       handlers.onStatusChange("disconnected");
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       if (closed || socket !== ws) return;
       socket = null;
+      if (event.code === 4001) {
+        closed = true;
+        clearTimer();
+        handlers.onStatusChange("disconnected");
+        handlers.onUnauthorized?.("socket");
+        return;
+      }
       handlers.onStatusChange("disconnected");
       scheduleReconnect();
     };
   };
 
-  connect();
+  void connect();
 
   return () => {
     closed = true;
+    connectSeq += 1;
     clearTimer();
     const active = socket;
     socket = null;
@@ -115,6 +154,5 @@ export function subscribeRelayEvents(
         // Ignore close errors during teardown.
       }
     }
-    handlers.onStatusChange("disconnected");
   };
 }

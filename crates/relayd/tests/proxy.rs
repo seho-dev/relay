@@ -4,8 +4,8 @@
 //! each host start, then execs the fixture binary unchanged.
 
 use poem::{http::StatusCode, test::TestClient};
-use relayd::Kernel;
-use serde_json::{Value, json};
+use relayd::{Kernel, RuntimeConfig};
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -89,10 +89,10 @@ fn recorded_env(log: &Path) -> HashMap<String, String> {
         .collect()
 }
 
-fn assert_proxied(log: &Path) {
+fn assert_proxied(log: &Path, url: &str) {
     let env = recorded_env(log);
     for key in PROXY_KEYS {
-        assert_eq!(env.get(key).map(String::as_str), Some(PROXY_URL), "{key}");
+        assert_eq!(env.get(key).map(String::as_str), Some(url), "{key}");
     }
     for key in BYPASS_KEYS {
         let value = env.get(key).unwrap_or_else(|| panic!("missing {key}"));
@@ -129,6 +129,24 @@ async fn restart<E: poem::Endpoint>(
     (client, kernel)
 }
 
+fn settings_view(url: Option<&str>, plugins: Value) -> Value {
+    json!({
+        "proxy": {"url": url, "plugins": plugins, "urlManagedByEnv": false},
+        "network": {"allowLan": false, "port": 3000, "effectiveListen": "127.0.0.1:3000", "managedByEnv": false, "requiresAuth": false},
+        "auth": {"hasPassword": false, "authRequired": false, "managedByEnv": false},
+        "web": {"enabled": false, "effectiveEnabled": false, "dirReady": false, "managedByEnv": false},
+    })
+}
+
+fn saved_settings(url: Option<&str>, plugins: Value) -> Value {
+    json!({
+        "proxy": {"url": url, "plugins": plugins},
+        "network": {"allowLan": false, "port": 3000},
+        "auth": {"passwordHash": null},
+        "web": {"enabled": false},
+    })
+}
+
 #[tokio::test]
 async fn proxy_settings_persist_and_apply_only_to_opted_in_plugin() {
     let directory = tempfile::tempdir().unwrap();
@@ -139,24 +157,24 @@ async fn proxy_settings_persist_and_apply_only_to_opted_in_plugin() {
 
     let kernel = Kernel::open(directory.path(), &root).await.unwrap();
     let client = TestClient::new(relayd::web::app(kernel.clone()));
-    let default = json!({"proxy": {"url": null, "plugins": {}}});
+    let default = settings_view(None, json!({}));
     client
-        .get("/api/settings")
+        .get("/api/config")
         .send()
         .await
         .assert_json(default)
         .await;
     assert_clean(&env_log);
 
-    let with_url = json!({"proxy": {"url": PROXY_URL, "plugins": {}}});
+    let with_url = settings_view(Some(PROXY_URL), json!({}));
     client
-        .patch("/api/settings")
+        .patch("/api/config")
         .body_json(&json!({"proxy": {"url": PROXY_URL}}))
         .send()
         .await
         .assert_json(with_url.clone())
         .await;
-    assert_saved(directory.path(), with_url.clone());
+    assert_saved(directory.path(), saved_settings(Some(PROXY_URL), json!({})));
 
     for bad in [
         json!({"proxy": {"url": "http://fixture@127.0.0.1:8787"}}),
@@ -168,13 +186,13 @@ async fn proxy_settings_persist_and_apply_only_to_opted_in_plugin() {
         json!({"proxy": {"unknown": true}}),
     ] {
         client
-            .patch("/api/settings")
+            .patch("/api/config")
             .body_json(&bad)
             .send()
             .await
             .assert_status(StatusCode::BAD_REQUEST);
         client
-            .get("/api/settings")
+            .get("/api/config")
             .send()
             .await
             .assert_json(with_url.clone())
@@ -198,71 +216,148 @@ async fn proxy_settings_persist_and_apply_only_to_opted_in_plugin() {
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    let selected = json!({"proxy": {"url": PROXY_URL, "plugins": {"demo": true}}});
+    let selected = settings_view(Some(PROXY_URL), json!({"demo": true}));
     client
-        .patch("/api/settings")
+        .patch("/api/config")
         .body_json(&json!({"proxy": {"plugins": {"demo": true}}}))
         .send()
         .await
         .assert_json(selected.clone())
         .await;
-    assert_saved(directory.path(), selected.clone());
+    assert_saved(
+        directory.path(),
+        saved_settings(Some(PROXY_URL), json!({"demo": true})),
+    );
+    assert_clean(&env_log);
 
     let (client, kernel) = restart(directory.path(), &root, client, kernel).await;
     client
-        .get("/api/settings")
+        .get("/api/config")
         .send()
         .await
         .assert_json(selected.clone())
         .await;
-    assert_proxied(&env_log);
+    assert_proxied(&env_log, PROXY_URL);
 
     std::fs::remove_dir_all(root.join("demo")).unwrap();
     std::fs::remove_file(directory.path().join("manifests/demo.json")).unwrap();
     let (client, kernel) = restart(directory.path(), &root, client, kernel).await;
     client
-        .get("/api/settings")
+        .get("/api/config")
         .send()
         .await
         .assert_json(selected)
         .await;
 
     client
-        .patch("/api/settings")
+        .patch("/api/config")
         .body_json(&json!({"proxy": {"plugins": {"ghost": false}}}))
         .send()
         .await
         .assert_status(StatusCode::NOT_FOUND);
 
-    let unselected = json!({"proxy": {"url": PROXY_URL, "plugins": {"demo": false}}});
+    let unselected = settings_view(Some(PROXY_URL), json!({"demo": false}));
     client
-        .patch("/api/settings")
+        .patch("/api/config")
         .body_json(&json!({"proxy": {"plugins": {"demo": false}}}))
         .send()
         .await
         .assert_json(unselected.clone())
         .await;
-    assert_saved(directory.path(), unselected.clone());
+    assert_saved(
+        directory.path(),
+        saved_settings(Some(PROXY_URL), json!({"demo": false})),
+    );
 
     write_plugin(&root, &fixture, &env_log);
     let (client, kernel) = restart(directory.path(), &root, client, kernel).await;
     client
-        .get("/api/settings")
+        .get("/api/config")
         .send()
         .await
         .assert_json(unselected)
         .await;
     assert_clean(&env_log);
 
-    let cleared = json!({"proxy": {"url": null, "plugins": {"demo": false}}});
+    let cleared = settings_view(None, json!({"demo": false}));
     client
-        .patch("/api/settings")
+        .patch("/api/config")
         .body_json(&json!({"proxy": {"url": null}}))
         .send()
         .await
         .assert_json(cleared.clone())
         .await;
-    assert_saved(directory.path(), cleared);
+    assert_saved(
+        directory.path(),
+        saved_settings(None, json!({"demo": false})),
+    );
     drop(client);
+    kernel.shutdown().await;
+}
+
+#[tokio::test]
+async fn env_proxy_url_overrides_saved_url_but_preserves_plugin_opt_in() {
+    const OVERRIDE_URL: &str = "http://127.0.0.1:8788";
+
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let root = data.join("plugins");
+    let env_log = data.join("demo.env");
+    write_plugin(&root, &fixture_binary(), &env_log);
+    let saved = saved_settings(Some(PROXY_URL), json!({"demo": true}));
+    std::fs::write(
+        data.join("settings.json"),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+
+    let config = RuntimeConfig {
+        proxy_url_override: Some(OVERRIDE_URL.into()),
+        web_dir: data.join("web"),
+        ..RuntimeConfig::default()
+    };
+    let kernel = Kernel::open_with_config(data, &root, config.clone())
+        .await
+        .unwrap();
+    let client = TestClient::new(relayd::web::app(kernel.clone()));
+    let mut expected = settings_view(Some(OVERRIDE_URL), json!({"demo": true}));
+    expected["proxy"]["urlManagedByEnv"] = json!(true);
+    client
+        .get("/api/config")
+        .send()
+        .await
+        .assert_json(expected.clone())
+        .await;
+    assert_proxied(&env_log, OVERRIDE_URL);
+
+    for url in [json!(null), json!("http://localhost:8789")] {
+        client
+            .patch("/api/config")
+            .body_json(&json!({"proxy": {"url": url, "plugins": {"demo": false}}}))
+            .send()
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        assert_saved(data, saved.clone());
+    }
+
+    expected["proxy"]["plugins"]["demo"] = json!(false);
+    client
+        .patch("/api/config")
+        .body_json(&json!({"proxy": {"plugins": {"demo": false}}}))
+        .send()
+        .await
+        .assert_json(expected)
+        .await;
+    assert_saved(
+        data,
+        saved_settings(Some(PROXY_URL), json!({"demo": false})),
+    );
+    assert_proxied(&env_log, OVERRIDE_URL);
+    drop(client);
+    kernel.shutdown().await;
+    drop(kernel);
+
+    let kernel = Kernel::open_with_config(data, &root, config).await.unwrap();
+    assert_clean(&env_log);
     kernel.shutdown().await;
 }

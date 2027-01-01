@@ -24,6 +24,7 @@ pub(crate) enum SecretOperation {
 pub struct Store {
     db: Mutex<Connection>,
     cipher: Aes256Gcm,
+    key: [u8; 32],
 }
 
 impl Store {
@@ -51,7 +52,12 @@ impl Store {
         Ok(Self {
             db: Mutex::new(db),
             cipher: Aes256Gcm::new_from_slice(&key).map_err(|_| anyhow!("invalid key"))?,
+            key,
         })
+    }
+
+    pub(crate) fn secret_key(&self) -> &[u8; 32] {
+        &self.key
     }
 
     pub fn put<T: Serialize>(&self, table: &str, id: &str, value: &T) -> Result<()> {

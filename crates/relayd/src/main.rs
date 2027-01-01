@@ -1,9 +1,20 @@
-use anyhow::{ensure, Context};
-use relayd::{web, Kernel};
-use std::{net::SocketAddr, path::PathBuf};
+use anyhow::Context;
+use relayd::{web, Kernel, RuntimeConfig};
+use std::path::PathBuf;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let stopped_before_initialization = runtime.block_on(run())?;
+    if stopped_before_initialization {
+        // The OS DNS lookup can outlive the dropped future.
+        runtime.shutdown_background();
+    }
+    Ok(())
+}
+
+async fn run() -> anyhow::Result<bool> {
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     #[cfg(unix)]
@@ -20,7 +31,6 @@ async fn main() -> anyhow::Result<()> {
     };
     tokio::pin!(stop);
     let directory = std::env::var("RELAY_DATA_DIR").unwrap_or_else(|_| "relay-data".into());
-    let address = std::env::var("RELAY_LISTEN").unwrap_or_else(|_| "127.0.0.1:3000".into());
     let plugins = match std::env::var_os("RELAY_PLUGIN_DIR") {
         Some(path) => PathBuf::from(path),
         None => std::env::current_exe()
@@ -29,21 +39,13 @@ async fn main() -> anyhow::Result<()> {
             .context("relayd executable has no parent directory")?
             .join("plugins"),
     };
-    let address = match address.parse::<SocketAddr>() {
-        Ok(address) => address,
-        Err(_) => tokio::select! {
-            biased;
-            result = &mut stop => { result?; return Ok(()); }
-            result = tokio::net::lookup_host(&address) => {
-                result?.next().context("RELAY_LISTEN resolved to no addresses")?
-            }
-        },
-    };
-    ensure!(
-        address.ip().is_loopback(),
-        "RELAY_LISTEN must use a loopback address; remote binding is not supported"
-    );
-    let initialization = Kernel::open(directory, plugins);
+    let mut config = RuntimeConfig::from_env()?;
+    tokio::select! {
+        biased;
+        result = &mut stop => { result?; return Ok(true); }
+        result = config.resolve_listen_override() => result?,
+    }
+    let initialization = Kernel::open_with_config(directory, plugins, config);
     tokio::pin!(initialization);
     let kernel = tokio::select! {
         biased;
@@ -51,15 +53,21 @@ async fn main() -> anyhow::Result<()> {
             let kernel = initialization.await?;
             kernel.shutdown().await;
             result?;
-            return Ok(());
+            return Ok(false);
         }
         result = &mut initialization => result?,
     };
+    let address = kernel.effective_listen_addr();
     let server = poem::Server::new(poem::listener::TcpListener::bind(address));
-    tokio::select! {
+    let web_install = tokio::spawn(kernel.clone().prepare_web_ui());
+    let result = tokio::select! {
         biased;
-        result=&mut stop=>{kernel.shutdown().await;result?;},
-        result=server.run(web::app(kernel.clone()))=>{kernel.shutdown().await;result?;},
-    }
-    Ok(())
+        result = &mut stop => result,
+        result = server.run(web::app(kernel.clone())) => result.map_err(Into::into),
+    };
+    web_install.abort();
+    let _ = web_install.await;
+    kernel.shutdown().await;
+    result?;
+    Ok(false)
 }

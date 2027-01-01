@@ -23,7 +23,8 @@ export type EventKind =
   | "log"
   | "plugin"
   | "instance"
-  | "listener_health";
+  | "listener_health"
+  | "resync";
 
 export interface TriggerDef {
   id: string;
@@ -228,3 +229,56 @@ export type PageId =
   | "instances"
   | "plugins"
   | "settings";
+
+export interface AuthStatus {
+  authRequired: boolean;
+  authenticated: boolean;
+}
+
+export interface AuthSession extends AuthStatus {
+  token: string | null;
+  expiresAt: number | null;
+}
+
+export interface DaemonSettings {
+  proxy: {
+    url: string | null;
+    plugins: Record<string, boolean>;
+    urlManagedByEnv: boolean;
+  };
+  network: {
+    allowLan: boolean;
+    port: number;
+    effectiveListen: string;
+    managedByEnv: boolean;
+    requiresAuth: boolean;
+  };
+  auth: {
+    hasPassword: boolean;
+    authRequired: boolean;
+    managedByEnv: boolean;
+  };
+  web: {
+    enabled: boolean;
+    effectiveEnabled: boolean;
+    dirReady: boolean;
+    managedByEnv: boolean;
+  };
+}
+
+export interface DaemonSettingsPatch {
+  proxy?: {
+    url?: string | null;
+    plugins?: Record<string, boolean>;
+  };
+  network?: {
+    allowLan?: boolean;
+    port?: number;
+  };
+  auth?: {
+    password?: string | null;
+  };
+  web?: {
+    enabled?: boolean;
+  };
+}

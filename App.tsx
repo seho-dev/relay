@@ -2,15 +2,16 @@ import {
   cleanup,
   effect,
   ErrorBoundary,
-  keymap,
   mount,
   network,
   Text,
   View,
   wakeCount,
 } from "nsh";
-import { Application, isAvailable, Menu, Window } from "nsh/desktop";
+import { Application, isAvailable, Window } from "nsh/desktop";
+import { Head } from "nsh/web";
 import { AppShell } from "./src/components/AppShell";
+import { AuthGatePage } from "./src/pages/AuthGatePage";
 import { DashboardPage } from "./src/pages/DashboardPage";
 import { InstancesPage } from "./src/pages/InstancesPage";
 import { PluginsPage } from "./src/pages/PluginsPage";
@@ -18,21 +19,12 @@ import { RelaydCompatibilityPage } from "./src/pages/RelaydCompatibilityPage";
 import { RunsPage } from "./src/pages/RunsPage";
 import { SettingsPage } from "./src/pages/SettingsPage";
 import { WorkflowsPage } from "./src/pages/WorkflowsPage";
+import { bindAppShortcuts } from "./src/shortcuts";
+import { activePage, sidebarCollapsed, toggleSidebar } from "./src/store/app";
 import {
-  activePage,
-  appearance,
-  navigateTo,
-  openSettings,
-  setAppearance,
-  sidebarCollapsed,
-  startCreateInstance,
-  startCreateWorkflow,
-  toggleSidebar,
-} from "./src/store/app";
-import {
+  authState,
   initializeStore,
   onWakeOrReconnect,
-  refreshAll,
   relaydCompatibility,
   stopRealtime,
 } from "./src/store/connection";
@@ -73,155 +65,9 @@ function RelayApp() {
       }
     });
     cleanup(stopReopen);
-
-    effect(() => {
-      const currentPage = activePage();
-      const currentAppearance = appearance();
-      const hidden = sidebarCollapsed();
-
-      Menu.setApplicationMenu([
-        {
-          label: "Relay",
-          submenu: [
-            { role: "about" },
-            { type: "separator" },
-            {
-              label: "Settings…",
-              shortcut: "mod+,",
-              onSelect: openSettings,
-            },
-            { type: "separator" },
-            { role: "hide" },
-            { role: "hideOthers" },
-            { role: "showAll" },
-            { type: "separator" },
-            { role: "quit" },
-          ],
-        },
-        {
-          label: "File",
-          submenu: [
-            {
-              label: "New Workflow",
-              shortcut: "mod+n",
-              onSelect: startCreateWorkflow,
-            },
-            {
-              label: "New Instance",
-              shortcut: "mod+shift+n",
-              onSelect: () => startCreateInstance(),
-            },
-            { type: "separator" },
-            {
-              label: "Refresh",
-              shortcut: "mod+r",
-              onSelect: () => void refreshAll(),
-            },
-          ],
-        },
-        {
-          label: "Edit",
-          submenu: [
-            { role: "undo" },
-            { role: "redo" },
-            { type: "separator" },
-            { role: "cut" },
-            { role: "copy" },
-            { role: "paste" },
-            { role: "selectAll" },
-          ],
-        },
-        {
-          label: "View",
-          submenu: [
-            {
-              label: hidden ? "Show Sidebar" : "Hide Sidebar",
-              shortcut: "mod+\\",
-              onSelect: toggleSidebar,
-            },
-            { type: "separator" },
-            {
-              label: "Appearance",
-              submenu: [
-                {
-                  label: "System",
-                  checked: currentAppearance === "system",
-                  onSelect: () => void setAppearance("system"),
-                },
-                {
-                  label: "Light",
-                  checked: currentAppearance === "light",
-                  onSelect: () => void setAppearance("light"),
-                },
-                {
-                  label: "Dark",
-                  checked: currentAppearance === "dark",
-                  onSelect: () => void setAppearance("dark"),
-                },
-              ],
-            },
-            { type: "separator" },
-            { role: "toggleFullScreen" },
-          ],
-        },
-        {
-          label: "Go",
-          submenu: [
-            {
-              label: "Dashboard",
-              shortcut: "mod+1",
-              checked: currentPage === "dashboard",
-              onSelect: () => navigateTo("dashboard"),
-            },
-            {
-              label: "Workflows",
-              shortcut: "mod+2",
-              checked: currentPage === "workflows",
-              onSelect: () => navigateTo("workflows"),
-            },
-            {
-              label: "Runs",
-              shortcut: "mod+3",
-              checked: currentPage === "runs",
-              onSelect: () => navigateTo("runs"),
-            },
-            {
-              label: "Instances",
-              shortcut: "mod+4",
-              checked: currentPage === "instances",
-              onSelect: () => navigateTo("instances"),
-            },
-            {
-              label: "Plugins",
-              shortcut: "mod+5",
-              checked: currentPage === "plugins",
-              onSelect: () => navigateTo("plugins"),
-            },
-          ],
-        },
-        {
-          label: "Window",
-          submenu: [
-            { role: "minimize" },
-            { role: "zoom" },
-            { type: "separator" },
-            { role: "close" },
-          ],
-        },
-      ]);
-    });
   }
 
-  keymap.bind("mod+1", () => navigateTo("dashboard"));
-  keymap.bind("mod+2", () => navigateTo("workflows"));
-  keymap.bind("mod+3", () => navigateTo("runs"));
-  keymap.bind("mod+4", () => navigateTo("instances"));
-  keymap.bind("mod+5", () => navigateTo("plugins"));
-  keymap.bind("mod+,", openSettings);
-  keymap.bind("mod+\\", toggleSidebar);
-  keymap.bind("mod+r", () => void refreshAll());
-  keymap.bind("mod+n", startCreateWorkflow);
-  keymap.bind("mod+shift+n", () => startCreateInstance());
+  bindAppShortcuts();
 
   return (
     <ErrorBoundary
@@ -237,48 +83,54 @@ function RelayApp() {
         </View>
       )}
     >
+      <Head title="Relay" />
       <If
         when={relaydCompatibility() === null}
         else={<RelaydCompatibilityPage />}
       >
-        <AppShell>
-          <If when={activePage() === "dashboard"}>
-            <DashboardPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-          <If when={activePage() === "workflows"}>
-            <WorkflowsPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-          <If when={activePage() === "runs"}>
-            <RunsPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-          <If when={activePage() === "instances"}>
-            <InstancesPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-          <If when={activePage() === "plugins"}>
-            <PluginsPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-          <If when={activePage() === "settings"}>
-            <SettingsPage
-              sidebarCollapsed={sidebarCollapsed()}
-              onExpandSidebar={toggleSidebar}
-            />
-          </If>
-        </AppShell>
+        <If
+          when={authState() !== "locked"}
+          else={<AuthGatePage />}
+        >
+          <AppShell>
+            <If when={activePage() === "dashboard"}>
+              <DashboardPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+            <If when={activePage() === "workflows"}>
+              <WorkflowsPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+            <If when={activePage() === "runs"}>
+              <RunsPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+            <If when={activePage() === "instances"}>
+              <InstancesPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+            <If when={activePage() === "plugins"}>
+              <PluginsPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+            <If when={activePage() === "settings"}>
+              <SettingsPage
+                sidebarCollapsed={sidebarCollapsed()}
+                onExpandSidebar={toggleSidebar}
+              />
+            </If>
+          </AppShell>
+        </If>
       </If>
     </ErrorBoundary>
   );

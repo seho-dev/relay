@@ -1,7 +1,11 @@
 [package]
 name = "relay-sdk"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+description = "Relay plugin wire protocol and runtime"
+repository = "https://github.com/seho-dev/relay"
+license = "MIT"
+include = ["src/**", "README.md", "LICENSE"]
 
 [dependencies]
 semver = "1"

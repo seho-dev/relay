@@ -8,7 +8,7 @@ import {
 import type { Instance } from "../api/types";
 import { SchemaForm } from "../components/SchemaForm";
 import { route, startCreateInstance } from "../store/app";
-import { refreshVersion, serverUrl } from "../store/connection";
+import { captureSession, refreshVersion, sessionVersion } from "../store/connection";
 import {
   instances,
   instanceStateMap,
@@ -37,8 +37,9 @@ import {
 const selectedInstanceId = signal<string | null>(null);
 const creatingInstance = signal(false);
 const instancePluginFilter = signal("all");
-const toggling = new Set<string>();
+const toggling = new Map<string, () => boolean>();
 let reconciledVersion = -1;
+let selectionSession = -1;
 
 function selectInstance(id: string | null) {
   batch(() => {
@@ -52,30 +53,31 @@ function cancelCreateInstance() {
 }
 
 async function toggleInstanceEnabled(id: string) {
-  const base = serverUrl();
+  const { base, isCurrent } = captureSession();
   const key = `${base}\n${id}`;
   const previous = instances().find((inst) => inst.id === id);
-  if (!previous || toggling.has(key)) return;
-  toggling.add(key);
+  if (!previous || toggling.get(key)?.()) return;
+  toggling.set(key, isCurrent);
   const optimistic = { ...previous, enabled: !previous.enabled };
   replaceInstances(instances().map((inst) => inst === previous ? optimistic : inst));
   try {
     const updated = await toggleInstance(base, id);
+    if (!isCurrent()) return;
     const states = await listInstanceStates(base).catch(() => null);
-    if (serverUrl() !== base || !instances().includes(optimistic)) return;
+    if (!isCurrent() || !instances().includes(optimistic)) return;
     batch(() => {
       replaceInstances(instances().map((inst) => inst === optimistic ? updated : inst));
       if (states) replaceInstanceStates(states);
     });
   } catch (error) {
-    if (serverUrl() !== base) return;
+    if (!isCurrent()) return;
     if (instances().includes(optimistic)) {
       replaceInstances(instances().map((inst) => inst === optimistic ? previous : inst));
     }
     const message = error instanceof Error && error.message ? error.message : String(error);
     pushToast("error", "Failed to toggle instance", message);
   } finally {
-    toggling.delete(key);
+    if (toggling.get(key) === isCurrent) toggling.delete(key);
   }
 }
 
@@ -102,14 +104,23 @@ export function InstancesPage(props: {
 
   effect(() => {
     const version = refreshVersion();
-    if (version === reconciledVersion) return;
+    const session = sessionVersion();
+    const changedSession = selectionSession !== session;
+    if (!changedSession && version === reconciledVersion) return;
+    selectionSession = session;
     reconciledVersion = version;
-    untracked(() => {
+    untracked(() => batch(() => {
+      if (changedSession) {
+        selectInstance(null);
+        instancePluginFilter.set("all");
+        query.set("");
+        saving.set(false);
+      }
       const list = instances();
       if (!creatingInstance() && !list.some((inst) => inst.id === selectedInstanceId())) {
         selectedInstanceId.set(list[0]?.id ?? null);
       }
-    });
+    }));
   });
 
   effect(() => {
@@ -313,19 +324,20 @@ export function InstancesPage(props: {
       payload.id = existing.id;
     }
 
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const version = editorVersion;
     const intent = route();
     const isCurrentEditor = () =>
-      !disposed && version === editorVersion && route() === intent && serverUrl() === base;
+      !disposed && version === editorVersion && route() === intent && isCurrentSession();
     saving.set(true);
     formError.set(null);
     try {
       const saved = isCreate
         ? await createInstance(base, payload)
         : await updateInstance(base, payload.id!, payload as Instance);
+      if (!isCurrentSession()) return;
       const states = await listInstanceStates(base).catch(() => null);
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       const keepEditing = isCurrentEditor();
       batch(() => {
         const list = instances();
@@ -343,18 +355,18 @@ export function InstancesPage(props: {
     } catch (error) {
       if (isCurrentEditor()) formError.set(error instanceof Error ? error.message : String(error));
     } finally {
-      if (!disposed) saving.set(false);
+      if (!disposed && isCurrentSession()) saving.set(false);
     }
   };
 
   const handleDelete = async () => {
     const inst = currentInstance();
     if (!inst) return;
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const version = editorVersion;
     const intent = route();
     const isCurrentEditor = () =>
-      !disposed && version === editorVersion && route() === intent && serverUrl() === base;
+      !disposed && version === editorVersion && route() === intent && isCurrentSession();
     const confirmed = await confirmAction({
       title: `Delete “${inst.name}”?`,
       description: "Workflows referencing this instance will fail to run until updated.",
@@ -364,8 +376,9 @@ export function InstancesPage(props: {
     if (!confirmed || !isCurrentEditor()) return;
     try {
       await deleteInstance(base, inst.id);
+      if (!isCurrentSession()) return;
       const states = await listInstanceStates(base).catch(() => null);
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       batch(() => {
         const next = instances().filter((item) => item.id !== inst.id);
         replaceInstances(next);

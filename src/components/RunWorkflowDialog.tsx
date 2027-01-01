@@ -2,7 +2,7 @@ import { batch, cleanup, effect, signal, Text, View } from "nsh";
 import type { Workflow } from "../api/types";
 import { startWorkflowRun } from "../api/workflows";
 import { navigateTo } from "../store/app";
-import { serverUrl } from "../store/connection";
+import { captureSession } from "../store/connection";
 import { upsertRun } from "../store/runs";
 import { pushToast } from "../store/toasts";
 import {
@@ -49,16 +49,16 @@ export function RunWorkflowDialog(props: {
       error.set("Enter valid JSON for the trigger payload.");
       return;
     }
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const version = dialogVersion;
     const isCurrent = () =>
       !disposed && version === dialogVersion && props.open &&
-      props.workflow?.id === wf.id && serverUrl() === base;
+      props.workflow?.id === wf.id && isCurrentSession();
     submitting.set(true);
     error.set(null);
     try {
       const run = await startWorkflowRun(base, wf.id, parsed);
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       batch(() => {
         upsertRun(run);
         if (isCurrent()) {

@@ -1,5 +1,4 @@
 import { expect, test } from "nsh/test";
-import type * as runsApi from "../../api/runs";
 import type { InstanceState, PluginState, Run } from "../../api/types";
 import {
   applyInstanceEvent,
@@ -8,11 +7,7 @@ import {
   replaceInstanceStates,
 } from "../instances";
 import { applyPluginEvent, pluginStates, replacePluginStates } from "../plugins";
-import { appendRunLog, replaceRuns, runs, updateRunFromEvent } from "../runs";
-
-type RunApi = Pick<typeof runsApi, "getRun" | "listRuns">;
-
-const BASE = "http://relay.test:4000";
+import { appendRunLog, hydrateRun, patchRunFromEvent, replaceRuns, runs, upsertRun } from "../runs";
 
 function makeRun(id: string, overrides: Partial<Run> = {}): Run {
   return {
@@ -44,20 +39,6 @@ function pluginState(pluginId: string): PluginState | undefined {
 
 function instanceState(instanceId: string): InstanceState | undefined {
   return instanceStates().find((s) => s.instanceId === instanceId);
-}
-
-function runApi(over: {
-  getRun?: RunApi["getRun"];
-  listRuns?: RunApi["listRuns"];
-}): RunApi {
-  return {
-    getRun:
-      over.getRun ??
-      (async () => {
-        throw new Error("getRun was not expected");
-      }),
-    listRuns: over.listRuns ?? (async () => []),
-  };
 }
 
 test("plugin event upserts the plugin state", () => {
@@ -112,14 +93,14 @@ test("instance event updates status and listener health", () => {
   });
 });
 
-test("run log event appends a line to the run", () => {
+test("run logs append by index and report gaps without adding placeholders", () => {
   replaceRuns([makeRun("run-1", { logs: ["seeded"] })]);
 
-  appendRunLog("run-1", "step started");
-  expect(runs()[0].logs).toEqual(["seeded", "step started"]);
-
-  appendRunLog("run-unknown", "ignored");
-  expect(runs()).toHaveLength(1);
+  expect(appendRunLog("run-1", 0, "seeded")).toBe(true);
+  expect(appendRunLog("run-1", 1, "seeded")).toBe(true);
+  expect(appendRunLog("run-1", 3, "not yet contiguous")).toBe(false);
+  expect(appendRunLog("run-unknown", 0, "unknown")).toBe(false);
+  expect(runs()[0].logs).toEqual(["seeded", "seeded"]);
 });
 
 test("run state event patches the run before the snapshot arrives", async () => {
@@ -129,20 +110,8 @@ test("run state event patches the run before the snapshot arrives", async () => 
   const snapshot = new Promise<Run>((resolve) => {
     release = resolve;
   });
-  const asked: { base: string; id: string }[] = [];
-  const api = runApi({
-    getRun: async (base: string, id: string) => {
-      asked.push({ base, id });
-      return snapshot;
-    },
-  });
-
-  const pending = updateRunFromEvent(
-    "run-1",
-    { status: "completed", cursor: 3 },
-    BASE,
-    api,
-  );
+  patchRunFromEvent("run-1", { status: "completed", cursor: 3 });
+  const pending = hydrateRun("run-1", () => snapshot, new AbortController().signal);
 
   expect(runs()[0].status).toBe("completed");
   expect(runs()[0].cursor).toBe(3);
@@ -152,30 +121,43 @@ test("run state event patches the run before the snapshot arrives", async () => 
   );
   await pending;
 
-  expect(asked).toEqual([{ base: BASE, id: "run-1" }]);
   expect(runs()[0].status).toBe("failed");
   expect(runs()[0].logs).toEqual(["server log"]);
 });
 
-test("unknown run event hydrates the whole run list", async () => {
+test("concurrent unknown run events hydrate independent IDs", async () => {
   replaceRuns([]);
+  const { signal } = new AbortController();
+  let release!: (run: Run) => void;
+  const first = hydrateRun("run-a", () => new Promise((resolve) => { release = resolve; }), signal);
+  await hydrateRun("run-b", async () => makeRun("run-b"), signal);
+  release(makeRun("run-a"));
+  await first;
 
-  const asked: { base: string; id: string }[] = [];
-  const listed: string[] = [];
-  const api = runApi({
-    getRun: async (base: string, id: string) => {
-      asked.push({ base, id });
-      throw new Error("getRun was not expected");
-    },
-    listRuns: async (base: string) => {
-      listed.push(base);
-      return [makeRun("run-a"), makeRun("run-b")];
-    },
-  });
-
-  await updateRunFromEvent("run-unknown", { status: "running" }, BASE, api);
-
-  expect(asked).toEqual([]);
-  expect(listed).toEqual([BASE]);
   expect(runs().map((r) => r.id)).toEqual(["run-a", "run-b"]);
+});
+
+test("superseded hydration cannot overwrite another response, a full run, or a cleared session", async () => {
+  const run = makeRun("run-1");
+  const { signal } = new AbortController();
+  replaceRuns([run]);
+  let release!: (run: Run) => void;
+  const delayed = () => hydrateRun(run.id, () => new Promise((resolve) => { release = resolve; }), signal);
+  let pending = delayed();
+  await hydrateRun(run.id, async () => ({ ...run, status: "completed" }), signal);
+  release(run);
+  await pending;
+  expect(runs()[0].status).toBe("completed");
+
+  pending = delayed();
+  upsertRun({ ...run, status: "archived" });
+  release(run);
+  await pending;
+  expect(runs()[0].status).toBe("archived");
+
+  pending = delayed();
+  replaceRuns([]);
+  release(run);
+  await pending;
+  expect(runs()).toEqual([]);
 });

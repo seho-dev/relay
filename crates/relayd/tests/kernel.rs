@@ -600,7 +600,19 @@ async fn approval_snapshot_artifacts_and_quick_actions() {
         .await
         .is_err());
     let events: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
-    assert!(events.iter().any(|e| e.kind == EventKind::Log));
+    let logs: Vec<_> = events
+        .iter()
+        .filter(|e| e.kind == EventKind::Log && e.run_id.as_deref() == Some(run.id.as_str()))
+        .map(|e| e.data.clone())
+        .collect();
+    assert!(!logs.is_empty());
+    let persisted: Vec<_> = archived
+        .logs
+        .iter()
+        .enumerate()
+        .map(|(index, line)| json!({ "index": index, "line": line }))
+        .collect();
+    assert_eq!(logs, persisted);
     assert!(events
         .iter()
         .any(|e| e.kind == EventKind::State && e.data["status"] == "waiting_approval"));

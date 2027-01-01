@@ -18,7 +18,7 @@ import { ConditionEditor } from "../components/ConditionEditor";
 import { RunWorkflowDialog } from "../components/RunWorkflowDialog";
 import { SchemaForm } from "../components/SchemaForm";
 import { route, startCreateWorkflow } from "../store/app";
-import { refreshVersion, serverUrl } from "../store/connection";
+import { captureSession, hasLoaded, refreshVersion, sessionVersion } from "../store/connection";
 import { instanceMap, instances, instanceStateMap } from "../store/instances";
 import { pluginMap } from "../store/plugins";
 import { pushToast } from "../store/toasts";
@@ -55,6 +55,7 @@ let uidCounter = 1;
 const selectedWorkflowId = signal<string | null>(null);
 const creatingWorkflow = signal(false);
 const reloadList = signal(0);
+let selectionSession = -1;
 
 function selectWorkflow(id: string | null) {
   batch(() => {
@@ -123,31 +124,40 @@ export function WorkflowsPage(props: {
   const runDialogOpen = signal(false);
   let disposed = false;
   let editorVersion = 0;
-  let loadedBase: string | undefined;
+  let loadedSession = -1;
   let pendingLoad: AbortController | undefined;
   cleanup(() => { disposed = true; });
 
   effect(() => {
+    const session = sessionVersion();
     const next = route();
-    if (next.page === "workflows" && next.create) {
-      batch(() => {
+    batch(() => {
+      if (selectionSession !== session) {
+        selectionSession = session;
+        selectWorkflow(null);
+        query.set("");
+        runDialogOpen.set(false);
+        saving.set(false);
+      }
+      if (next.page === "workflows" && next.create) {
         creatingWorkflow.set(true);
         selectedWorkflowId.set(null);
-      });
-    }
+      }
+    });
   });
 
   effect(() => {
-    const base = serverUrl();
+    const session = sessionVersion();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     refreshVersion();
     reloadList();
-    if (base !== loadedBase) {
-      loadedBase = base;
+    if (session !== loadedSession) {
+      loadedSession = session;
       workflows.set([]);
     }
     const controller = new AbortController();
     pendingLoad = controller;
-    const isCurrent = () => !disposed && !controller.signal.aborted && serverUrl() === base;
+    const isCurrent = () => !disposed && !controller.signal.aborted && isCurrentSession();
     void listWorkflows(base, controller.signal)
       .then((next) => {
         if (!isCurrent()) return;
@@ -188,7 +198,7 @@ export function WorkflowsPage(props: {
 
   const currentWorkflow = computed(() => {
     // Existing drafts need the instance and plugin catalogs to seed step parameters.
-    if (creatingWorkflow() || refreshVersion() === 0) return null;
+    if (creatingWorkflow() || !hasLoaded()) return null;
     const id = selectedWorkflowId();
     if (!id) return null;
     return workflows().find((w) => w.id === id) ?? null;
@@ -469,18 +479,18 @@ export function WorkflowsPage(props: {
       payload.id = existing.id;
     }
 
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const version = editorVersion;
     const intent = route();
     const isCurrentEditor = () =>
-      !disposed && version === editorVersion && route() === intent && serverUrl() === base;
+      !disposed && version === editorVersion && route() === intent && isCurrentSession();
     saving.set(true);
     formError.set(null);
     try {
       const saved = isCreate
         ? await createWorkflow(base, payload)
         : await updateWorkflow(base, payload.id!, payload as Workflow);
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       if (!disposed) {
         const keepEditing = isCurrentEditor();
         batch(() => {
@@ -498,18 +508,18 @@ export function WorkflowsPage(props: {
     } catch (error) {
       if (isCurrentEditor()) formError.set(error instanceof Error ? error.message : String(error));
     } finally {
-      if (!disposed) saving.set(false);
+      if (!disposed && isCurrentSession()) saving.set(false);
     }
   };
 
   const handleDelete = async () => {
     const wf = currentWorkflow();
     if (!wf) return;
-    const base = serverUrl();
+    const { base, isCurrent: isCurrentSession } = captureSession();
     const version = editorVersion;
     const intent = route();
     const isCurrentEditor = () =>
-      !disposed && version === editorVersion && route() === intent && serverUrl() === base;
+      !disposed && version === editorVersion && route() === intent && isCurrentSession();
     const confirmed = await confirmAction({
       title: `Delete “${wf.name}”?`,
       description: "Existing run snapshots are kept, but this workflow definition will be removed.",
@@ -519,7 +529,7 @@ export function WorkflowsPage(props: {
     if (!confirmed || !isCurrentEditor()) return;
     try {
       await deleteWorkflow(base, wf.id);
-      if (serverUrl() !== base) return;
+      if (!isCurrentSession()) return;
       if (!disposed) {
         batch(() => {
           const next = workflows().filter((item) => item.id !== wf.id);

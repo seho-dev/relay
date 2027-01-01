@@ -1,4 +1,5 @@
 import { expect, open, test, type StubRequest } from "nsh/test";
+import appConfig from "../../../relay.config.json";
 import { listVariableFields } from "../../api/variables";
 import type {
   Instance,
@@ -10,7 +11,7 @@ import type {
 } from "../../api/types";
 
 const base = "http://127.0.0.1:3000";
-const VERSION_URL = "http://127.0.0.1:3000/api/version?requirement=%3E%3D0.1.0";
+const VERSION_URL = `${base}/api/version?requirement=${encodeURIComponent(appConfig.relaydVersion)}`;
 
 function fixture() {
   const plugin: PluginManifest = {
@@ -76,6 +77,9 @@ function fixture() {
     plugin,
     routes: {
       [VERSION_URL]: () => ({ body: { version: "0.1.0", compatible: true } }),
+      [`GET ${base}/api/auth/status`]: () => ({
+        body: { authRequired: false, authenticated: true },
+      }),
       [`GET ${base}/api/plugins`]: () => ({ body: [plugin] }),
       [`GET ${base}/api/plugin-states`]: () => ({ body: [{ pluginId: "demo", status: "ready", lastError: null } satisfies PluginState] }),
       [`GET ${base}/api/plugin-installations`]: () => ({ body: [{ pluginId: "demo", pendingRemoval: false, restartRequired: false } satisfies PluginInstallation] }),

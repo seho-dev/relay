@@ -192,6 +192,7 @@ impl Kernel {
         if !log_fits(&run.logs, &log) {
             return Ok(());
         }
+        let index = run.logs.len();
         run.logs.push(log.clone());
         self.store.put("runs", &run.id, run)?;
         let _ = self.events.send(Event {
@@ -199,7 +200,7 @@ impl Kernel {
             plugin_id: None,
             instance_id: None,
             kind: EventKind::Log,
-            data: json!(log),
+            data: json!({ "index": index, "line": log }),
         });
         Ok(())
     }

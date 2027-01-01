@@ -1,12 +1,14 @@
 import { Text, View } from "nsh";
 import { RELAYD_VERSION_REQUIREMENT } from "../api/compatibility";
+import { IS_WEB } from "../api/http";
+import { changingServer, ServerAddressForm } from "../components/ServerAddressForm";
 import {
   connectionError,
   isLoading,
   refreshAll,
   relaydCompatibility,
 } from "../store/connection";
-import { Button, Icon } from "../ui";
+import { Button, Icon, ToastRegion } from "../ui";
 
 const CHECKING_LABEL = "Checking relayd compatibility…";
 
@@ -44,10 +46,12 @@ export function RelaydCompatibilityPage() {
                     accessibilityLevel={1}
                     class="text-xl font-semibold text-foreground text-center"
                   >
-                    Upgrade relayd
+                    Incompatible relayd version
                   </Text>
                   <Text class="text-sm text-foreground text-center">
-                    Upgrade and restart relayd, then select Retry.
+                    {IS_WEB
+                      ? "Reload after the server operator installs a compatible Web bundle or daemon."
+                      : "Use a compatible Relay app or daemon version, then try again."}
                   </Text>
                 </View>
               </View>
@@ -71,10 +75,11 @@ export function RelaydCompatibilityPage() {
                 <Button
                   variant="secondary"
                   label="Retry"
-                  disabled={isLoading()}
+                  disabled={isLoading() || changingServer()}
                   class="transition-colors duration-120 motion-reduce:transition-none focus-visible:ring-ring hover:bg-foreground/15 active:bg-foreground/20"
                   onPress={() => void refreshAll()}
                 />
+                <ServerAddressForm disclose centerTrigger disabled={isLoading()} />
                 <Text
                   accessibilityLiveRegion="polite"
                   class="min-h-10 text-sm text-muted-foreground text-center"
@@ -86,6 +91,7 @@ export function RelaydCompatibilityPage() {
           )}
         </If>
       </View>
+      <ToastRegion />
     </View>
   );
 }
