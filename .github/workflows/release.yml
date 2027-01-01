@@ -164,7 +164,7 @@ jobs:
           install -m 644 LICENSE "$RUNNER_TEMP/relay-web/Relay/"
           python3 scripts/package-web-release.py "$RUNNER_TEMP/relay-web/Relay" release-assets "$RELEASE_VERSION"
 
-      - name: Package and ad-hoc sign Relay and relayd for macOS
+      - name: Sign Relay.app and relayd ad hoc and package for macOS
         if: matrix.platform == 'macos-arm64'
         run: python3 scripts/package-macos-release.py "$RUNNER_TEMP/relay-cargo/$RUST_TARGET/release/relayd" release-assets "$RELEASE_VERSION"
 
@@ -217,7 +217,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           assets=(
-            relay-macos-arm64.app.zip relay-web.tar.gz relay-web.json
+            relay-macos-arm64.dmg relay-web.tar.gz relay-web.json
             relayd-linux-x86_64.tar.gz relayd-linux-aarch64.tar.gz relayd-macos-arm64.tar.gz
             "relay-sdk-$RELEASE_VERSION.crate"
           )
@@ -230,4 +230,4 @@ jobs:
           sha256sum "${assets[@]}" > SHA256SUMS
           # gh creates a draft, uploads every asset, then publishes; it rejects an existing public release.
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS --verify-tag --generate-notes \
-            --notes 'macOS packages are ad-hoc signed and not notarized.'
+            --notes 'Relay.app and relayd for macOS are ad-hoc signed and not notarized.'

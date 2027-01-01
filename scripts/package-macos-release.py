@@ -16,6 +16,9 @@ def verify_app(app: Path, version: str) -> None:
     executable = app / "Contents/MacOS" / info["CFBundleExecutable"]
     subprocess.run(["lipo", executable, "-verify_arch", "arm64"], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+    signature = subprocess.check_output(["codesign", "-dv", app], stderr=subprocess.STDOUT, text=True)
+    if "Signature=adhoc" not in signature.splitlines():
+        raise ValueError(f"Expected an ad-hoc signature on {app}")
 
 
 def package(binary: Path, output: Path, version: str) -> None:
@@ -43,14 +46,28 @@ def package(binary: Path, output: Path, version: str) -> None:
         subprocess.run(["codesign", "--force", "--sign", "-", relayd], check=True)
         subprocess.run(["codesign", "--verify", "--strict", relayd], check=True)
 
+        (app_dir / "Applications").symlink_to("/Applications")
         shutil.copyfile(license_file, app_dir / "LICENSE")
-        archive = output / "relay-macos-arm64.app.zip"
-        subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", app_dir, archive], check=True)
+        image = output / "relay-macos-arm64.dmg"
+        subprocess.run([
+            "hdiutil", "create", "-ov", "-srcfolder", app_dir, "-volname", "Relay",
+            "-fs", "HFS+", "-format", "UDZO", image,
+        ], check=True)
         verify = scratch / "verify"
-        subprocess.run(["ditto", "-x", "-k", archive, verify], check=True)
-        verify_app(verify / "Relay.app", version)
-        if (verify / "LICENSE").read_bytes() != license_file.read_bytes():
-            raise ValueError("App ZIP LICENSE does not match the repository LICENSE")
+        verify.mkdir()
+        subprocess.run([
+            "hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
+            "-mount", "required", "-mountpoint", verify, image,
+        ], check=True)
+        try:
+            verify_app(verify / "Relay.app", version)
+            link = verify / "Applications"
+            if not link.is_symlink() or os.readlink(link) != "/Applications":
+                raise ValueError("App DMG must link Applications to /Applications")
+            if (verify / "LICENSE").read_bytes() != license_file.read_bytes():
+                raise ValueError("App DMG LICENSE does not match the repository LICENSE")
+        finally:
+            subprocess.run(["hdiutil", "detach", verify], check=True)
 
         with tarfile.open(output / "relayd-macos-arm64.tar.gz", "w:gz", format=tarfile.USTAR_FORMAT) as tar:
             tar.add(relayd, arcname="relayd")
