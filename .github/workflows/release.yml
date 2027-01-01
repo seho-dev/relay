@@ -1,0 +1,233 @@
+name: Release Relay
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST_VERSION: '1.100.1'
+
+jobs:
+  validate:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Validate release tag
+        id: tag
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import tomllib
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          part = r"(?:0|[1-9][0-9]*)"
+          if not re.fullmatch(rf"v{part}\.{part}\.{part}", tag):
+              raise SystemExit("Expected a canonical stable release tag: vX.Y.Z")
+          version = tag[1:]
+          with open("Cargo.toml", "rb") as manifest:
+              workspace_version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          if version != workspace_version:
+              raise SystemExit(f"Tag {tag} does not match workspace version {workspace_version}")
+          metadata = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]
+          ))
+          versions = {package["name"]: package["version"] for package in metadata["packages"]}
+          for name in ("relayd", "relay-sdk"):
+              if versions.get(name) != version:
+                  raise SystemExit(f"Tag {tag} does not match {name} version {versions.get(name)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"version={version}", file=output)
+          PY
+
+  build:
+    needs: validate
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            platform: linux-aarch64
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-15
+            platform: macos-arm64
+            target: aarch64-apple-darwin
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          targets=(--target "$RUST_TARGET")
+          if [[ $PLATFORM == macos-arm64 ]]; then
+            targets+=(--target wasm32-unknown-unknown)
+          fi
+          rustup toolchain install "$RUST_VERSION" --profile minimal "${targets[@]}"
+          echo "RUSTUP_TOOLCHAIN=$RUST_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build native relayd
+        run: cargo build --locked --release -p relayd --bin relayd --target "$RUST_TARGET" --target-dir "$RUNNER_TEMP/relay-cargo"
+
+      - name: Package native relayd for Linux
+        if: startsWith(matrix.platform, 'linux-')
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/relayd.XXXXXX")
+          mkdir -p release-assets
+          cp "$RUNNER_TEMP/relay-cargo/$RUST_TARGET/release/relayd" LICENSE "$scratch/"
+          tar -czf "release-assets/relayd-$PLATFORM.tar.gz" -C "$scratch" relayd LICENSE
+
+      - name: Test the daemon and SDK without building plugins
+        if: matrix.platform == 'linux-x86_64'
+        run: cargo test --locked -p relayd -p relay-sdk --lib
+
+      - name: Package and independently build relay-sdk
+        if: matrix.platform == 'linux-x86_64'
+        run: |
+          target_dir="$RUNNER_TEMP/relay-cargo"
+          cargo package --locked -p relay-sdk --target-dir "$target_dir"
+          package="relay-sdk-$RELEASE_VERSION"
+          cp "$target_dir/package/$package.crate" release-assets/
+          scratch=$(mktemp -d "$RUNNER_TEMP/relay-sdk.XXXXXX")
+          tar -xzf "release-assets/$package.crate" -C "$scratch"
+          cmp LICENSE "$scratch/$package/LICENSE"
+          cd "$scratch/$package"
+          cargo build --locked
+
+      - name: Install NSH 0.12.0
+        if: matrix.platform == 'macos-arm64'
+        env:
+          NSH_VERSION: '0.12.0'
+        run: |
+          install_nsh_asset() {
+            local archive="$RUNNER_TEMP/$1.tar.gz"
+            curl --fail --silent --show-error --location --retry 3 \
+              "https://github.com/longbridge/nsh/releases/download/v$NSH_VERSION/$1.tar.gz" -o "$archive"
+            printf '%s  %s\n' "$2" "$archive" | shasum -a 256 -c -
+            tar -xzf "$archive" -C "$RUNNER_TEMP"
+          }
+          install_nsh_asset nsh-macos-arm64 630bf19f5a5c056029a3d6d87053ba3432773b0d5abc936663c8932dd75ed5b2
+          install_nsh_asset nsh-macos-linker 101bd5de2e31ef2705f983c02e4d724d3b682c1b93a61c2a6ba4785828f627a8
+          install_nsh_asset nsh-web 40ea13cb20c3de7aa9c103f639432f640dee311004269d7ddad4e6844d29136a
+          "$RUNNER_TEMP/nsh/bin/nsh" --version
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install macOS build tools
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          brew install llvm
+          llvm_bin="$(brew --prefix llvm)/bin"
+          printf 'CC_wasm32_unknown_unknown=%s/clang\nAR_wasm32_unknown_unknown=%s/llvm-ar\n' "$llvm_bin" "$llvm_bin" >> "$GITHUB_ENV"
+
+      - name: Check and build Relay
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          nsh check
+          nsh build
+          nsh test
+
+      - name: Package and validate Relay Web
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          nsh package --app-version "$RELEASE_VERSION" --target web --out "$RUNNER_TEMP/relay-web"
+          install -m 644 LICENSE "$RUNNER_TEMP/relay-web/Relay/"
+          python3 scripts/package-web-release.py "$RUNNER_TEMP/relay-web/Relay" release-assets "$RELEASE_VERSION"
+
+      - name: Package and ad-hoc sign Relay and relayd for macOS
+        if: matrix.platform == 'macos-arm64'
+        run: python3 scripts/package-macos-release.py "$RUNNER_TEMP/relay-cargo/$RUST_TARGET/release/relayd" release-assets "$RELEASE_VERSION"
+
+      - name: Smoke-test the native relayd archive
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/relayd.XXXXXX")
+          mkdir "$scratch/verify"
+          tar -xzf "release-assets/relayd-$PLATFORM.tar.gz" -C "$scratch/verify"
+          if [[ $PLATFORM == macos-arm64 ]]; then
+            codesign --verify --strict "$scratch/verify/relayd"
+          fi
+
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          RELAY_LISTEN="127.0.0.1:$port" RELAY_DATA_DIR="$scratch/data" \
+            RELAY_PLUGIN_DIR="$scratch/plugins" RELAY_WEB_ENABLED=false \
+            "$scratch/verify/relayd" > "$scratch/relayd.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+          requirement=$(python3 -c 'import json; print(json.load(open("relay.config.json"))["relaydVersion"])')
+          if ! curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --max-time 3 \
+            --get --data-urlencode "requirement=$requirement" "http://127.0.0.1:$port/api/version" | \
+            python3 -c 'import json, os, sys; result = json.load(sys.stdin); expected = {"version": os.environ["RELEASE_VERSION"], "compatible": True}; sys.exit(0 if result == expected else f"Expected {expected}, got {result}")'; then
+            cat "$scratch/relayd.log" >&2
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-assets-${{ matrix.platform }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: release-assets-*
+          merge-multiple: true
+
+      - name: Upload assets and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          assets=(
+            relay-macos-arm64.app.zip relay-web.tar.gz relay-web.json
+            relayd-linux-x86_64.tar.gz relayd-linux-aarch64.tar.gz relayd-macos-arm64.tar.gz
+            "relay-sdk-$RELEASE_VERSION.crate"
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -f $asset || ! -s $asset ]]; then
+              echo "Missing or empty release asset: $asset" >&2
+              exit 1
+            fi
+          done
+          sha256sum "${assets[@]}" > SHA256SUMS
+          # gh creates a draft, uploads every asset, then publishes; it rejects an existing public release.
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" SHA256SUMS --verify-tag --generate-notes \
+            --notes 'macOS packages are ad-hoc signed and not notarized.'
